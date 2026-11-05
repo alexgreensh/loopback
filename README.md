@@ -8,10 +8,10 @@
 A skill that reads the history your agent tools already keep and turns it into one private report: how you work, what grew, where your attention went, and what to try next. Every number comes with its receipts.</p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f1f1c" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/runs-on%20your%20machine-1f1f1c" alt="Runs on your machine">
-  <img src="https://img.shields.io/badge/python-3.9%2B%2C%20standard%20library-1f1f1c" alt="Python 3.9+, standard library only">
-  <img src="https://img.shields.io/badge/Claude%20Code-skill-ffe866?labelColor=1f1f1c" alt="Claude Code skill">
+  <a href="LICENSE"><img src="assets/readme/badges/license.svg" alt="License: Apache-2.0"></a>
+  <img src="assets/readme/badges/local.svg" alt="Runs on your machine">
+  <img src="assets/readme/badges/python.svg" alt="Python 3.9+, standard library only">
+  <img src="assets/readme/badges/claude-code.svg" alt="Claude Code skill">
 </p>
 
 ---
