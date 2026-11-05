@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Turn the scorers' episode files into group scores, trends, strengths and growth areas. Standard library only.
+
+  aggregate.py --work WORK               reads WORK/scores/*.jsonl, writes WORK/aggregate.json
+  aggregate.py --work WORK --spotcheck 5 lists random episodes to re-judge by hand (guard G7)
+
+Scores: strict = applied / (applied + missed). System-aware also counts a miss marked "sys" (the person deliberately
+handed that check to their system) as applied. Declined habits are reported, never scored. A habit needs 5 eligible
+episodes overall and 8 per period before it is called a strength, a weakness, or a trend (guard G6).
+"""
+import argparse, collections, glob, json, os, random, sys
+
+GROUPS = [
+    ('intent', 'Intent', 'What you want, and what\'s off limits', ['T01', 'T02', 'T05']),
+    ('context', 'Context', 'What the agent knows and can see', ['T03', 'T04', 'T09', 'T10', 'T11', 'T12']),
+    ('discovery', 'Discovery', 'Look before you change anything', ['T07', 'T13', 'T08']),
+    ('orchestration', 'Orchestration', 'How the work gets split and handed out', ['T14', 'T15', 'T16', 'T17', 'T19', 'T20']),
+    ('steering', 'Steering', 'Who decides, and how you correct course', ['T18', 'T21', 'T22', 'T24']),
+    ('verification', 'Verification', 'No agent grades its own homework', ['T06', 'T25', 'T23', 'T26']),
+]
+NAMES = {'T01': 'Clear intent', 'T02': 'Working at the problem level', 'T05': 'Stated limits', 'T03': 'Knowing what the agent can see',
+         'T04': 'Pointing at real sources', 'T09': 'Evidence at the right moment', 'T10': 'Context in stages', 'T11': 'Lean context',
+         'T12': 'Decisions that outlive the session', 'T07': 'Understanding the problem first', 'T13': 'Looking before editing',
+         'T08': 'Finding the real cause', 'T14': 'Tools ready before they are needed', 'T15': 'Knowing what to delegate',
+         'T16': 'Splitting work into checkable pieces', 'T17': 'Briefs that stand alone', 'T19': 'Parallel work without collisions',
+         'T20': 'Turning returns into one decision', 'T18': 'Saying who decides what', 'T21': 'Specific corrections',
+         'T22': 'Trust that matches the risk', 'T24': 'Learning from failures', 'T06': 'A checkable "done"',
+         'T25': 'Giving the agent a way to check itself', 'T23': 'An independent final check', 'T26': 'Evals that last'}
+MIN_ALL, MIN_PERIOD = 5, 8
+
+def load(work):
+    eps = []
+    for f in sorted(glob.glob(work + '/scores/*.jsonl')):
+        for n, line in enumerate(open(f), 1):
+            line = line.strip()
+            if not line: continue
+            try: e = json.loads(line)
+            except ValueError: sys.exit(f'{f} line {n} is not valid JSON. Ask that scorer to rewrite the line, then rerun.')
+            if not isinstance(e.get('t'), dict) or not e.get('date'): sys.exit(f'{f} line {n} lacks "t" or "date". Rescore that batch.')
+            eps.append(e)
+    if not eps: sys.exit(f'No scored episodes in {work}/scores/. Run the scoring step first.')
+    return eps
+
+def score(c):
+    d = c['applied'] + c['missed']
+    return (round(c['applied'] / d, 3) if d else None, round((c['applied'] + c['sys']) / d, 3) if d else None)
+
+def main(a):
+    eps = load(a.work)
+    if a.spotcheck:
+        random.seed(); pick = random.sample(eps, min(a.spotcheck, len(eps)))
+        for e in pick:
+            hs = list(e['t'])[:3]
+            said = ', '.join(f"{h} {NAMES.get(h, h)} (scorer: {e['t'][h].get('d')})" for h in hs)
+            print(f"{e['ep']}  session {e['s']}  re-judge: {said}")
+            vs = [f"{h} via {r['via']}: {r.get('why', '')}" for h, r in e['t'].items() if r.get('via')]
+            if vs: print('      check these credits:', '; '.join(vs))
+            core = [h for h in ('T01', 'T05', 'T06', 'T13', 'T23', 'T25') if h not in e['t']]
+            if core: print(f"      also: were any of {', '.join(core)} eligible but left out? Each one that was counts as a disagreement.")
+        print('\nRead each session in the packets, judge those habits yourself, and record the result in spotcheck.json (guard G7).')
+        return
+    dates = sorted(e['date'] for e in eps); lo, hi = dates[0], dates[-1]
+    cut = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
+    per = lambda d: 'early' if d < cut[0] else ('mid' if d < cut[1] else 'late')
+    C = collections.defaultdict(lambda: collections.Counter()); P = collections.defaultdict(lambda: collections.Counter())
+    ex = collections.defaultdict(lambda: {'applied': [], 'missed': []}); VIA = collections.Counter()
+    for e in eps:
+        for h, r in e['t'].items():
+            d = r.get('d')
+            if d not in ('applied', 'missed', 'declined') or h not in NAMES: continue  # older scores may hold retired habits
+            k = C[h]; k['eligible'] += 1; k[d] += 1; k['sys'] += bool(d == 'missed' and r.get('sys')); k['v'] += bool(d == 'applied' and r.get('v'))
+            p = P[(h, per(e['date']))]; p[d] += 1; p['sys'] += bool(d == 'missed' and r.get('sys'))
+            if d == 'applied' and r.get('via'): VIA[r['via']] += 1
+            if d in ('applied', 'missed'): ex[h][d].append({'ep': e['ep'], 'why': r.get('why', ''), 'quote': e.get('quote', ''), 'tool': e.get('tool', '')})
+    groups, habits = [], {}
+    for gid, name, tag, ids in GROUPS:
+        hs = []
+        for h in ids:
+            c = C[h]; st, sy = score(c)
+            tr = {}
+            for pr in ('early', 'mid', 'late'):
+                pc = P[(h, pr)]; n = pc['applied'] + pc['missed']
+                tr[pr] = score(pc)[0] if n >= MIN_PERIOD else None
+            enough = c['applied'] + c['missed'] >= MIN_ALL
+            hs.append({'id': h, 'name': NAMES[h], 'eligible': c['eligible'], 'applied': c['applied'], 'missed': c['missed'], 'declined': c['declined'],
+                       'sys': c['sys'], 'verified': c['v'], 'strict': st if enough else None, 'system': sy if enough else None, 'trend': tr, 'enough': enough})
+            habits[h] = hs[-1]
+        w = [(x['strict'], x['applied'] + x['missed']) for x in hs if x['strict'] is not None]
+        ws = [(x['system'], x['applied'] + x['missed']) for x in hs if x['system'] is not None]
+        avg = lambda L: round(sum(s * n for s, n in L) / sum(n for _, n in L), 3) if L else None
+        la = sum(P[(h, 'late')]['applied'] for h in ids); lm = sum(P[(h, 'late')]['missed'] for h in ids)
+        late = round(la / (la + lm), 3) if la + lm >= MIN_PERIOD else None  # where the person is now, not the year's average
+        groups.append({'id': gid, 'name': name, 'tagline': tag, 'habits': hs, 'strict': avg(w), 'system': avg(ws), 'late': late, 'late_n': la + lm})
+    overall = {}  # every habit together, per third of the year: the up axis of the parallel map
+    for pr in ('early', 'mid', 'late'):
+        ap = sum(P[(h, pr)]['applied'] for h in NAMES); mi = sum(P[(h, pr)]['missed'] for h in NAMES)
+        overall[pr] = round(ap / (ap + mi), 3) if ap + mi >= 3 * MIN_PERIOD else None
+    ranked = [x for x in habits.values() if x['enough']]
+    strengths = sorted([x for x in ranked if x['strict'] >= 0.7], key=lambda x: (-x['strict'], -x['eligible']))[:3]
+    growth = sorted(ranked, key=lambda x: (x['strict'], -x['eligible']))[:3]
+    growth = [x for x in growth if x['strict'] < 0.7] or growth[:1]
+    def examples(h, kind):
+        L = [e for e in ex[h][kind] if e['quote'] or e['why']]; random.seed(h); random.shuffle(L); return L[:3]
+    n = len(eps)
+    flow = {'episodes': n,
+            'looped_back': round(sum(1 for e in eps if (e.get('corr') or 0) > 0) / n, 3),
+            'avg_corrections': round(sum(e.get('corr') or 0 for e in eps) / n, 2),
+            'repeated_instruction': round(sum(1 for e in eps if (e.get('reinstr') or 0) > 0) / n, 3),
+            'restarted': round(sum(1 for e in eps if e.get('restart')) / n, 3),
+            'orchestrated': round(sum(1 for e in eps if e.get('orch')) / n, 3),
+            'left_something_durable': round(sum(1 for e in eps if (e.get('artifacts') or 0) > 0) / n, 3),
+            'independent_check': score(C['T23'])[0], 'self_check': score(C['T25'])[0]}
+    le = [e for e in eps if per(e['date']) == 'late']  # the same flow for the last third: the report leads with where people are now
+    lt = lambda h: (lambda a, m: round(a / (a + m), 3) if a + m >= MIN_PERIOD else None)(P[(h, 'late')]['applied'], P[(h, 'late')]['missed'])
+    flow_late = {'episodes': len(le), 'looped_back': round(sum(1 for e in le if (e.get('corr') or 0) > 0) / len(le), 3),
+                 'orchestrated': round(sum(1 for e in le if e.get('orch')) / len(le), 3),
+                 'independent_check': lt('T23'), 'self_check': lt('T25')} if len(le) >= 10 else None
+    kinds = collections.Counter(e.get('kind', 'other') for e in eps); tools = collections.Counter(e.get('tool', '?') for e in eps)
+    out = {'episodes': n, 'sessions': len({e['s'] for e in eps}), 'dates': [lo, hi], 'periods': {'early': [lo, cut[0]], 'mid': [cut[0], cut[1]], 'late': [cut[1], hi]},
+           'groups': groups, 'strengths': [{**x, 'examples': examples(x['id'], 'applied')} for x in strengths],
+           'growth': [{**x, 'examples': examples(x['id'], 'missed')} for x in growth], 'flow': flow, 'flow_late': flow_late,
+           'kinds': dict(kinds.most_common()), 'tools': dict(tools.most_common()),
+           'thin': [x['id'] for x in habits.values() if not x['enough']], 'via': dict(VIA), 'overall': overall}
+    json.dump(out, open(a.work + '/aggregate.json', 'w'), indent=1)
+    print(f'aggregate.json: {n} episodes from {out["sessions"]} sessions, {lo} to {hi}.')
+    for g in groups: print(f"  {g['name']:14} strict {g['strict']}  system-aware {g['system']}")
+    print('  strengths:', ', '.join(x['name'] for x in strengths) or 'none with enough evidence')
+    print('  growth:', ', '.join(x['name'] for x in growth))
+    if out['thin']: print('  not enough evidence:', ', '.join(NAMES[h] for h in out['thin']))
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--work', required=True); ap.add_argument('--spotcheck', type=int)
+    main(ap.parse_args())

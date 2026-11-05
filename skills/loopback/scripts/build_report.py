@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Build the report: one self-contained HTML file, opened from disk, nothing loaded from the web. Standard library only.
+
+  build_report.py --work WORK [--out FILE] [--draft] [--web-fonts]
+
+Reads meta.json, proof.json, aggregate.json, spotcheck.json and narrative.json from WORK. Refuses to build (unless
+--draft, which stamps every page DRAFT) when a guard is open: a label-based number without its hand-check, a missing
+judge spot-check, a number in the narrative that no data file contains, a recommendation citing an episode that
+does not exist, or an em-dash in the narrative. Each refusal names the fix.
+--web-fonts loads Outfit and JetBrains Mono from Google Fonts when the file is opened (a font request, no data).
+"""
+import argparse, glob, html, json, math, os, re, sys
+
+INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
+MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
+SANS = 'font-family="Outfit, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif"'
+E = html.escape
+
+def J(work, name, need=True):
+    p = os.path.join(work, name)
+    if not os.path.exists(p):
+        if need: sys.exit(f'Missing {p}. Run the step that makes it (see SKILL.md), then build again.')
+        return None
+    return json.load(open(p))
+
+# ---------- guards ---------------------------------------------------------------------------------------------
+def allowed_numbers(*objs):
+    nums = set()
+    def walk(o):
+        if isinstance(o, bool) or o is None: return
+        if isinstance(o, (int, float)):
+            for v in (o, o * 100):
+                nums.add(round(v, 1)); nums.add(round(v))
+                if 0 < o < 1: nums.add(round(1 / o))
+            if o > 1: nums.add(round(100 / o))  # "1 in N" from a percentage
+        elif isinstance(o, dict): [walk(v) for v in o.values()]
+        elif isinstance(o, list): [walk(v) for v in o]
+        elif isinstance(o, str):
+            for m in re.findall(r'\d+(?:\.\d+)?', o): nums.add(float(m))
+    for o in objs: walk(o)
+    return nums
+
+def numbers_ok(text, nums):
+    bad = []
+    for m in re.finditer(r'(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\w])', text):
+        v = float(m.group(1).replace(',', ''))
+        if v <= 12 or 1990 <= v <= 2100: continue  # small counts and years
+        if not any(abs(v - n) <= max(1, 0.02 * abs(n)) for n in nums): bad.append(m.group(1))
+    return bad
+
+def guards(work, proof, agg, narr, spot, draft):
+    errs = []
+    for k, m in proof['metrics'].items():
+        if m['label_based'] and m['handcheck'] == 'missing':
+            errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {work}/handcheck/, set "ok" on each line, run proof.py --apply-handcheck.')
+    if not spot: errs.append(f'No judge spot-check. Run aggregate.py --spotcheck 5, re-judge, write {work}/spotcheck.json.')
+    eps = set()
+    for f in glob.glob(work + '/scores/*.jsonl'):
+        for l in open(f):
+            try: eps.add(json.loads(l)['ep'])
+            except (ValueError, KeyError): pass
+    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {})
+    texts = [narr.get('headline', ''), narr.get('story', '')] + [x for r in narr.get('recs', []) for x in (r.get('title', ''), r.get('why', ''), r.get('try', ''))]
+    texts += [x for h in narr.get('highlights', []) for x in (h.get('title', ''), h.get('text', ''))]
+    for t in texts:
+        if '—' in t: errs.append(f'Em-dash in narrative text: "{t[:60]}". Use a comma or a full stop.')
+        b = numbers_ok(t, nums)
+        if b: errs.append(f'Number(s) {", ".join(b)} in "{t[:70]}" are not in proof.json or aggregate.json (guard G10). Use the real figure or drop it.')
+    hab = {h['id'] for g in agg['groups'] for h in g['habits']}
+    for r in narr.get('recs', []):
+        if r.get('habit') not in hab: errs.append(f'Recommendation "{r.get("title", "")[:40]}" names unknown habit {r.get("habit")}.')
+        for e in r.get('evidence', []):
+            if e not in eps: errs.append(f'Recommendation "{r.get("title", "")[:40]}" cites episode {e}, which no score file contains.')
+    if not 3 <= len(narr.get('recs', [])) <= 5: errs.append('narrative.json needs 3 to 5 recommendations.')
+    if errs and not draft:
+        sys.exit('Report not built. Fix these first (or add --draft for a marked draft):\n- ' + '\n- '.join(errs))
+    return errs
+
+# ---------- drawing helpers ------------------------------------------------------------------------------------
+DEFS = '''<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<filter id="rough" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.6"/></filter>
+<filter id="rough2" x="-5%" y="-10%" width="112%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="9" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.6"/></filter>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#1f1f1c" stroke-width="1.1"/></pattern>
+<pattern id="hatchLight" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="9" stroke="#1f1f1c" stroke-width=".9"/></pattern>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#1f1f1c" stroke-width="1.6" stroke-linecap="round"/></marker>
+</defs></svg>'''
+
+def pct(x): return '–' if x is None else f'{round(100 * x)}%'
+def svg(body, vb, label): return f'<svg viewBox="{vb}" role="img" aria-label="{E(label)}" class="plate-svg">{body}</svg>'
+def fig(body, vb, cap, alt): return f'<figure class="plate">{svg(body, vb, alt)}<figcaption>{E(cap)}</figcaption></figure>'
+
+def wrap(text, n):
+    words, lines, cur = text.split(), [], ''
+    for w in words:
+        if len(cur) + len(w) + 1 > n and cur: lines.append(cur); cur = w
+        else: cur = (cur + ' ' + w).strip()
+    return lines + ([cur] if cur else [])
+
+# ---------- the flow diagram -----------------------------------------------------------------------------------
+def icon(kind, x, y):
+    """Small ink icons, 44px box with its top-left at x,y."""
+    c = f'fill="none" stroke="{INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+    cx, cy = x + 22, y + 22
+    if kind == 'intent':
+        return (f'<circle cx="{cx}" cy="{cy}" r="17" {c}/><circle cx="{cx}" cy="{cy}" r="9" {c}/><circle cx="{cx}" cy="{cy}" r="2.6" fill="{INK}"/>'
+                f'<path d="M{cx + 22} {cy - 20} L{cx + 2} {cy - 1} M{cx + 22} {cy - 20} l-7 1 M{cx + 22} {cy - 20} l-1 7" {c}/>')
+    if kind == 'context':
+        return ''.join(f'<rect x="{x + 6 + i * 5}" y="{y + 4 + i * 5}" width="26" height="32" rx="3" fill="{PAPER}" {c[12:]}/>' for i in range(3)) + \
+               f'<path d="M{x + 22} {y + 22} h14 M{x + 22} {y + 28} h10" {c}/>'
+    if kind == 'discovery':
+        return f'<circle cx="{cx - 4}" cy="{cy - 4}" r="13" {c}/><path d="M{cx + 6} {cy + 6} L{cx + 19} {cy + 19}" {c} stroke-width="4"/>'
+    if kind == 'orchestration':
+        return (f'<circle cx="{x + 8}" cy="{cy}" r="5" fill="{TAPE}" {c[12:]}/>' + ''.join(
+            f'<path d="M{x + 13} {cy} C{x + 24} {cy}, {x + 24} {y + 6 + i * 16}, {x + 34} {y + 6 + i * 16}" {c}/><circle cx="{x + 38}" cy="{y + 6 + i * 16}" r="4" fill="{PAPER}" {c[12:]}/>' for i in range(3)))
+    if kind == 'steering':
+        sp = ''.join(f'<line x1="{cx + 6 * math.cos(a):.1f}" y1="{cy + 6 * math.sin(a):.1f}" x2="{cx + 21 * math.cos(a):.1f}" y2="{cy + 21 * math.sin(a):.1f}" {c}/>' for a in [i * math.pi / 3 for i in range(6)])
+        return f'<circle cx="{cx}" cy="{cy}" r="15" {c}/><circle cx="{cx}" cy="{cy}" r="5" {c}/>' + sp
+    return f'<circle cx="{cx}" cy="{cy}" r="18" {c} stroke-dasharray="3 3"/><path d="M{cx - 9} {cy + 1} l6 7 l13 -15" {c} stroke-width="3"/>'
+
+def now(g):
+    """Where the person is now: the last third of the window when it has enough chances, else the whole window."""
+    return g['late'] if g.get('late') is not None and (g.get('late_n') or 0) >= 10 else g['strict']
+
+def flow(agg):
+    G = agg['groups']; F = agg.get('flow_late') or agg['flow']
+    scored = [g for g in G if now(g) is not None]
+    best = max(scored, key=lambda g: now(g))['id'] if scored else None
+    worst = min(scored, key=lambda g: now(g))['id'] if len(scored) > 1 else None
+    W, H = 880, 690; bw, bh = 236, 150
+    pos = [(40, 110), (322, 110), (604, 110), (604, 410), (322, 410), (40, 410)]  # across, down, back
+    o = [f'<text x="40" y="44" font-size="28" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
+         f'<text x="40" y="74" font-size="16" {SANS} fill="{INK}">Every task passes these six stations. The fill and notes show the last third of your window.</text>']
+    arrows = [((276, 185), (322, 185)), ((558, 185), (604, 185)), ((722, 260), (722, 410)), ((604, 485), (558, 485)), ((322, 485), (276, 485))]
+    o.append('<g filter="url(#rough)">')
+    for (x1, y1), (x2, y2) in arrows:
+        o.append(f'<line x1="{x1}" y1="{y1}" x2="{x2 - (4 if x2 > x1 else -4 if x2 < x1 else 0)}" y2="{y2 - (4 if y2 > y1 else 0)}" stroke="{INK}" stroke-width="2" marker-end="url(#arrow)"/>')
+    o.append('</g>')
+    for (x, y), g in zip(pos, G):
+        s = now(g)
+        dash = ' stroke-dasharray="7 6"' if g['id'] == worst else ''
+        o.append(f'<g filter="url(#rough2)"><rect x="{x}" y="{y}" width="{bw}" height="{bh}" rx="16" fill="{PAPER}" stroke="{INK}" stroke-width="2.2"{dash}/></g>')
+        if g['id'] == best: o.append(f'<rect x="{x + 14}" y="{y + 14}" width="{len(g["name"]) * 13 + 16}" height="32" rx="4" fill="{TAPE}" transform="rotate(-1.5 {x + 14} {y + 14})"/>')
+        o.append(f'<g filter="url(#rough)">{icon(g["id"], x + bw - 62, y + 14)}</g>')
+        o.append(f'<text x="{x + 22}" y="{y + 38}" font-size="22" font-weight="700" {SANS} fill="{INK}">{E(g["name"])}</text>')
+        for i, ln in enumerate(wrap(g['tagline'], 20)[:2]):
+            o.append(f'<text x="{x + 22}" y="{y + 64 + i * 18}" font-size="14" {SANS} fill="{INK}">{E(ln)}</text>')
+        mx, my, mw, mh = x + 22, y + bh - 34, bw - 110, 16
+        o.append(f'<rect x="{mx}" y="{my}" width="{mw}" height="{mh}" rx="8" fill="none" stroke="{INK}" stroke-width="1.5"/>')
+        if s: o.append(f'<rect x="{mx}" y="{my}" width="{mw * s:.0f}" height="{mh}" rx="8" fill="url(#hatch)" stroke="{INK}" stroke-width="1.5"/>')
+        if g['system'] and s is not None and g['system'] > s + 0.01:
+            o.append(f'<line x1="{mx + mw * g["system"]:.0f}" y1="{my - 5}" x2="{mx + mw * g["system"]:.0f}" y2="{my + mh + 5}" stroke="{INK}" stroke-width="2.4"/>')
+        o.append(f'<text x="{x + bw - 22}" y="{my + 15}" text-anchor="end" font-size="22" font-weight="700" {MONO} fill="{INK}">{pct(s)}</text>')
+        if g['id'] == worst: o.append(f'<text x="{x + bw / 2}" y="{y + bh + 26}" text-anchor="middle" font-size="15" font-weight="700" {SANS} fill="{INK}">grow here</text>')
+    lb = F.get('looped_back')
+    if lb:  # corrections loop from Steering back to Intent, through the gap between the rows
+        o.append(f'<g filter="url(#rough)"><path d="M 440 410 C 440 352, 400 335, 330 335 L 200 335 C 160 335, 158 300, 158 264" fill="none" stroke="{INK}" stroke-width="1.8" stroke-dasharray="4 6" marker-end="url(#arrow)"/></g>')
+        o.append(f'<text x="210" y="325" font-size="15" font-weight="600" {SANS} fill="{INK}">{round(lb * 10)} in 10 tasks looped back for a correction</text>')
+    orch = F.get('orchestrated') or 0
+    if orch >= 0.05:
+        n = max(2, min(6, round(orch * 10)))
+        for i in range(n):
+            cx = 652 + i * 28
+            o.append(f'<line x1="722" y1="560" x2="{cx}" y2="598" stroke="{INK}" stroke-width="1.2"/><circle cx="{cx}" cy="606" r="8" fill="{TAPE if i == 0 else PAPER}" stroke="{INK}" stroke-width="1.5"/>')
+        o.append(f'<text x="840" y="644" text-anchor="end" font-size="15" {SANS} fill="{INK}">{pct(orch)} of tasks handed work to other agents</text>')
+    ic = F.get('independent_check')
+    if ic is not None:
+        o.append(f'<g filter="url(#rough)"><circle cx="70" cy="612" r="20" fill="none" stroke="{INK}" stroke-width="2" stroke-dasharray="3 3"/><path d="M61 613 l6 7 l13 -15" fill="none" stroke="{INK}" stroke-width="3" stroke-linecap="round"/></g>')
+        o.append(f'<text x="100" y="618" font-size="15" {SANS} fill="{INK}">Checked by someone other than the builder: {pct(ic)} of the time</text>')
+    cap = 'Fill: how often the habits showed up. The dark tick: the score once your own system gets credit for checks you handed to it.'
+    alt = 'Flow of six stations: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G)
+    return fig(''.join(o), f'0 0 {W} {H}', cap, alt)
+
+def flow_mobile(agg):
+    G = agg['groups']; F = agg.get('flow_late') or agg['flow']
+    scored = [g for g in G if now(g) is not None]
+    best = max(scored, key=lambda g: now(g))['id'] if scored else None
+    worst = min(scored, key=lambda g: now(g))['id'] if len(scored) > 1 else None
+    W, bh, gap, top = 400, 112, 34, 76
+    o = [f'<text x="20" y="34" font-size="26" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
+         f'<text x="20" y="58" font-size="15" {SANS} fill="{INK}">Fill: how often the habits showed up</text>']
+    for i, g in enumerate(G):
+        x, y = 20, top + i * (bh + gap); s = now(g)
+        dash = ' stroke-dasharray="7 6"' if g['id'] == worst else ''
+        o.append(f'<g filter="url(#rough2)"><rect x="{x}" y="{y}" width="360" height="{bh}" rx="16" fill="{PAPER}" stroke="{INK}" stroke-width="2.2"{dash}/></g>')
+        if g['id'] == best: o.append(f'<rect x="{x + 12}" y="{y + 12}" width="{len(g["name"]) * 14 + 16}" height="32" rx="4" fill="{TAPE}"/>')
+        o.append(f'<g filter="url(#rough)">{icon(g["id"], x + 296, y + 12)}</g>')
+        o.append(f'<text x="{x + 20}" y="{y + 36}" font-size="23" font-weight="700" {SANS} fill="{INK}">{E(g["name"])}</text>')
+        o.append(f'<text x="{x + 20}" y="{y + 62}" font-size="14" {SANS} fill="{INK}">{E(g["tagline"])}</text>')
+        mx, my, mw = x + 20, y + bh - 30, 240
+        o.append(f'<rect x="{mx}" y="{my}" width="{mw}" height="16" rx="8" fill="none" stroke="{INK}" stroke-width="1.5"/>')
+        if s: o.append(f'<rect x="{mx}" y="{my}" width="{mw * s:.0f}" height="16" rx="8" fill="url(#hatch)" stroke="{INK}" stroke-width="1.5"/>')
+        o.append(f'<text x="{x + 340}" y="{my + 15}" text-anchor="end" font-size="22" font-weight="700" {MONO} fill="{INK}">{pct(s)}</text>')
+        if i < len(G) - 1: o.append(f'<line x1="200" y1="{y + bh + 4}" x2="200" y2="{y + bh + gap - 6}" stroke="{INK}" stroke-width="2" marker-end="url(#arrow)" filter="url(#rough)"/>')
+        if g['id'] == worst: o.append(f'<text x="{x + 340}" y="{y - 8}" text-anchor="end" font-size="15" font-weight="700" {SANS} fill="{INK}">grow here</text>')
+    y = top + len(G) * (bh + gap) + 6; notes = []
+    if F.get('looped_back'): notes.append(f'{round(F["looped_back"] * 10)} in 10 tasks looped back for a correction')
+    if (F.get('orchestrated') or 0) >= 0.05: notes.append(f'{pct(F["orchestrated"])} of tasks handed work to other agents')
+    if F.get('independent_check') is not None: notes.append(f'Checked by someone other than the builder: {pct(F["independent_check"])}')
+    for j, n in enumerate(notes): o.append(f'<text x="20" y="{y + j * 26}" font-size="16" font-weight="600" {SANS} fill="{INK}">{E(n)}</text>')
+    H = y + len(notes) * 26 + 10
+    return svg(''.join(o), f'0 0 {W} {H}', 'Flow of six stations: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G))
+
+# ---------- monthly bar plate (same look as the essay plates) --------------------------------------------------
+MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+def bars(m, months, title, sub, unit='', thin=None, phone=False):
+    vals = [m['values'].get(mo) for mo in months]
+    real = [v for v in vals if v is not None]
+    if len(real) < 3: return ''
+    W, H = (420, 400) if phone else (880, 420); l, r, base = (34, 14, 300) if phone else (50, 30, 320); step = (W - l - r) / len(vals); bw = step * .62
+    tl = wrap(title, 30) if phone else [title]
+    head = 60 + (len(tl[:2]) - 1) * 28 + 34   # room under the title for the tallest bar's label
+    top = max(real) or 1; k = (base - head) / top
+    o = [f'<text x="{l - 20}" y="{34 + i * 28}" font-size="24" font-weight="700" {SANS} fill="{INK}">{E(t)}</text>' for i, t in enumerate(tl[:2])]
+    o += [f'<text x="{l - 20}" y="{60 + (len(tl[:2]) - 1) * 28}" font-size="{12 if phone else 14}" font-weight="600" letter-spacing=".04em" {MONO} fill="{INK}">{E((sub if not phone else sub[:44]).upper())}</text>',
+         f'<g filter="url(#rough2)"><line x1="{l - 20}" y1="{base}" x2="{W - r + 10}" y2="{base}" stroke="{INK}" stroke-width="1.8"/></g>']
+    last = max(i for i, v in enumerate(vals) if v is not None)
+    ok_i = [j for j, v in enumerate(vals) if v is not None and not (thin and months[j] in thin)]
+    first_i = ok_i[0] if ok_i else last
+    for i, v in enumerate(vals):
+        x = l + i * step + (step - bw) / 2; lab = months[i][5:7]
+        mon = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][int(lab) - 1]
+        o.append(f'<text x="{x + bw / 2:.0f}" y="{base + 28}" text-anchor="middle" font-size="15" {MONO} fill="{INK}">{mon[0] if phone else mon}</text>')
+        if v is None: continue
+        few = thin and months[i] in thin
+        h = max(2, v * k); fill = 'none' if few else (TAPE if i == last else 'url(#hatchLight)')  # striped bars; a thin month is an empty outline
+        o.append(f'<rect x="{x:.0f}" y="{base - h:.0f}" width="{bw:.0f}" height="{h:.0f}" fill="{fill}" stroke="{INK}" stroke-width="{2 if i == last else 1.5}" filter="url(#rough2)"{" stroke-dasharray=\"4 4\"" if few else ""}/>')
+        txt = f'{v:,.0f}' if v >= 100 else (f'{v:.1f}' if v % 1 else f'{v:.0f}')
+        if phone and i not in (last, first_i): continue
+        o.append(f'<text x="{x + bw / 2:.0f}" y="{base - h - 10:.0f}" text-anchor="middle" font-size="{19 if i == last else 15}" font-weight="{700 if i == last else 500}" {MONO} fill="{INK}">{txt}{unit}</text>')
+    few_m = [MON[int(months[j][5:7]) - 1] for j, v in enumerate(vals) if v is not None and thin and months[j] in thin]
+    if few_m:  # name the months, so one quiet month never makes the whole chart look unreliable
+        ms = ' and '.join(few_m) if len(few_m) < 3 else f'{len(few_m)} months'
+        ly = base + 50  # a drawn sample of the empty bar, so the key needs no words for how it looks
+        o.append(f'<rect x="{l - 20}" y="{ly}" width="14" height="18" fill="none" stroke="{INK}" stroke-width="1.5" stroke-dasharray="4 4"/>')
+        o.append(f'<text x="{l + 2}" y="{ly + 14}" font-size="{12 if phone else 14}" {MONO} fill="{INK}">{f"{ms}: too little activity to judge" if phone else f"= {ms}, too little activity to judge"}</text>')
+    return o, f'0 0 {W} {H}'
+
+MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+def mname(mo): return f'{MON[int(mo[5:7]) - 1]} {mo[:4]}'
+def num(v): return f'{v:,.0f}' if abs(v) >= 100 else (f'{v:.1f}'.rstrip('0').rstrip('.') if v % 1 else f'{v:.0f}')
+
+
+def parallel_map(proof, phone=False):
+    """Nader Dabit's spectrum with the person placed on it, one dot per month. Across: agents a day, every agent
+    session including subagents (work runs in waves: 8 agents for one task, 20 for the next, so a count at one moment
+    misses it). Up: work commits per million tokens the AI wrote. Aim: the far top-right, many agents and each token
+    landing. Across is a log scale because agents a day grows by multiples."""
+    import math
+    A, T = proof['metrics'].get('agents_per_day'), proof['metrics'].get('per_token')
+    if not A or not T: return None
+    pts = [(mo, A['values'][mo], T['values'][mo]) for mo in proof['months'] if A['values'].get(mo) and T['values'].get(mo)]
+    if len(pts) < 3: return None
+    W, H = (420, 470) if phone else (880, 560); l, r, t, b = (44, 16, 24, 84) if phone else (70, 30, 30, 90); PW, PH = W - l - r, H - t - b
+    XM = 10 ** math.ceil(math.log10(max(p[1] for p in pts) * 3)); YM = max(p[2] for p in pts) * 1.35
+    X = lambda v: l + math.log10(max(v, 1)) / math.log10(XM) * PW; Y = lambda v: t + PH - v / YM * PH; fs = 12 if phone else 13
+    o = [f'<rect x="{l + PW / 2:.0f}" y="{t}" width="{PW / 2:.0f}" height="{PH / 2:.0f}" fill="url(#hatch)" opacity=".35"/>',
+         f'<g filter="url(#rough2)"><line x1="{l}" y1="{t + PH}" x2="{l + PW}" y2="{t + PH}" stroke="{INK}" stroke-width="1.8"/><line x1="{l}" y1="{t}" x2="{l}" y2="{t + PH}" stroke="{INK}" stroke-width="1.8"/></g>']
+    for v in [10 ** k for k in range(0, int(math.log10(XM)) + 1)]:
+        o.append(f'<text x="{X(v):.0f}" y="{t + PH + 22}" text-anchor="middle" font-size="{fs}" {MONO} fill="{INK}">{v:,}</text>')
+    o += [f'<text x="{l + PW / 2:.0f}" y="{H - 24}" text-anchor="middle" font-size="{15 if phone else 16}" font-weight="600" {SANS} fill="{INK}">Agents a day, all of them →</text>',
+          f'<text transform="translate({16 if phone else 24} {t + PH / 2:.0f}) rotate(-90)" text-anchor="middle" font-size="{15 if phone else 16}" font-weight="600" {SANS} fill="{INK}">Output per token →</text>',
+          f'<circle cx="{l + PW * .92:.0f}" cy="{t + PH * .08:.0f}" r="{18 if phone else 22}" fill="none" stroke="{INK}" stroke-width="1.8" stroke-dasharray="4 5"/>',
+          f'<text x="{l + PW * .92:.0f}" y="{t + PH * .08 + (34 if phone else 40):.0f}" text-anchor="middle" font-size="{fs + 1}" font-weight="700" {SANS} fill="{INK}">aim here</text>',
+          f'<polyline points="{" ".join(f"{X(x):.0f},{Y(y):.0f}" for _, x, y in pts)}" fill="none" stroke="{INK}" stroke-width="2.2" stroke-dasharray="8 6" filter="url(#rough2)"/>']
+    st = 'style="paint-order:stroke;stroke:#fbfaf7;stroke-width:6px"'
+    for i, (mo, x, y) in enumerate(pts):
+        last = i == len(pts) - 1; cx, cy = X(x), Y(y)
+        o.append(f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="{15 if last else 8}" fill="{TAPE if last else PAPER}" stroke="{INK}" stroke-width="2" filter="url(#rough2)"/>')
+        if i == 0 or last:
+            left = cx > l + PW * .6; dx, an = (-24, 'end') if left else (22, 'start')
+            o.append(f'<text x="{cx + dx:.0f}" y="{cy - 2:.0f}" text-anchor="{an}" font-size="{fs + 2}" font-weight="{700 if last else 600}" {SANS} fill="{INK}" {st}>{MON[int(mo[5:7]) - 1]}</text>')
+            o.append(f'<text x="{cx + dx:.0f}" y="{cy + 16:.0f}" text-anchor="{an}" font-size="{fs}" {MONO} fill="{INK}" {st}>{num(x)} a day · {num(y)} per M tokens</text>')
+    return ''.join(o), f'0 0 {W} {H}', pts
+
+
+def proof_section(proof, role):
+    months = proof['months']; M = proof['metrics']
+    thin = {mo for mo, v in M['typed']['values'].items() if (v or 0) < 100}
+    order = ['ci_failed', 'tests', 'fix_with_test', 'reverts', 'corrections', 'attention', 'hands_off', 'autonomy', 'reuse', 'work_per_message']
+    if role == 'nondev': order = [k for k in order if k not in ('ci_failed', 'tests', 'fix_with_test', 'reverts')]
+    plates, dropped = [], []
+    for k in order:
+        m = M.get(k)
+        if not m: continue
+        if m['handcheck'] == 'failed': dropped.append(f'{m["label"]}: {m.get("why_dropped", "failed its hand-check")}'); continue
+        vals = {mo: v for mo, v in m['values'].items() if v is not None}
+        if len(vals) < 3: continue
+        if m.get('counts') and sum(m['counts'].values()) < 10: dropped.append(f'{m["label"]}: fewer than 10 cases in the whole window'); continue
+        th = thin if k not in ('tests',) else None
+        res = bars(m, months, m['label'], m['source'], m['unit'], th)
+        if not res: continue
+        o, vb = res; po, pvb = bars(m, months, m['label'], m['source'], m['unit'], th, phone=True)
+        rv = [(mo, v) for mo, v in vals.items() if mo not in thin] or list(vals.items())
+        weak = (max if m['better'] == 'down' else min)(rv, key=lambda t: t[1]) if m['better'] else None
+        first, lastv = rv[0], rv[-1]
+        cap = f'{mname(first[0])}: {num(first[1])}{m["unit"]}. {mname(lastv[0])}: {num(lastv[1])}{m["unit"]}.'
+        if weak: cap += f' Weakest month: {mname(weak[0])} ({num(weak[1])}{m["unit"]}).'
+        if m['handcheck'] == 'adjusted': cap += ' Shows an estimate from a hand-read sample, not the raw phrase count, so small month-to-month changes are noise.'
+        if m['handcheck'] == 'passed': cap += ' Hand-checked.'
+        if m.get('padding_pct'): cap += ' Reports, logs and version bumps left out.'
+        if k == 'attention':
+            ah, yh = m['agent_hours'].get(lastv[0]), m['your_hours'].get(lastv[0])
+            if ah and yh: cap += f' In {mname(lastv[0])} that was {num(ah)} agent hours from {num(yh)} hours of yours.'
+        if k == 'hands_off':
+            v = m['peak'].get(lastv[0])
+            if v: cap += f' Busiest moment in {mname(lastv[0])}: {v} sessions working at once.'
+        alt = f'{m["label"]} by month'
+        plates.append((m['kind'], f'<figure class="plate"><div class="dsk">{svg("".join(o), vb, alt)}</div><div class="mob">{svg("".join(po), pvb, alt)}</div><figcaption>{E(cap)}</figcaption></figure>'))
+    vol = [M[k] for k in ('sessions', 'typed', 'commits', 'landed', 'releases') if k in M]
+    strip = ''.join(f'<div class="vol"><b>{sum(v for v in m["values"].values() if v):,}</b><span>{E(m["label"].lower())}</span></div>' for m in vol)
+    return plates, strip, dropped
+
+# ---------- page -----------------------------------------------------------------------------------------------
+CSS = '''
+:root{--ink:#1f1f1c;--paper:#fbfaf7;--line:#cbc7bd;--tape:#ffe866}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.6 Outfit,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;font-weight:400}
+main{max-width:860px;margin:0 auto;padding:56px 22px 96px}
+h1{font-size:clamp(38px,6vw,60px);line-height:1.04;letter-spacing:-.02em;margin:0 0 18px;font-weight:700}
+h2{font-size:30px;line-height:1.15;margin:72px 0 14px;font-weight:700;letter-spacing:-.01em}
+h3{font-size:21px;margin:0 0 6px;font-weight:700}
+p{margin:0 0 16px}.dek{font-size:20px;margin-bottom:28px}
+.tape{background:linear-gradient(transparent 12%,var(--tape) 12%,var(--tape) 88%,transparent 88%);padding:0 .12em}
+.headline{font-size:clamp(24px,3.4vw,32px);line-height:1.3;font-weight:600;margin:28px 0}
+.meta{font:15px/1.5 "JetBrains Mono",ui-monospace,Menlo,monospace}
+.plate{margin:32px 0}.mob{display:none}.plate-svg{width:100%;height:auto;display:block}
+figcaption{font-size:15px;margin-top:8px;text-align:center}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+.card{background:#fff;border:1.8px solid var(--ink);border-radius:16px;padding:18px 20px}
+.card .big{font:700 38px/1 "JetBrains Mono",ui-monospace,monospace}
+.card .sys{font-size:15px;margin:4px 0 12px}
+.hab{display:grid;grid-template-columns:1fr 88px 54px;gap:8px;align-items:center;font-size:15px;padding:5px 0;border-top:1px dashed var(--line)}
+.hab .m{height:10px;border:1.4px solid var(--ink);border-radius:6px;overflow:hidden}.hab .m i{display:block;height:100%;background:repeating-linear-gradient(45deg,var(--ink) 0 1.2px,transparent 1.2px 5px)}
+.hab .n{font:600 14px "JetBrains Mono",monospace;text-align:right}
+.thin{font-size:14px}
+.avg{display:flex;justify-content:space-between;align-items:center;font-size:15px;margin:0 0 12px}.avg b{font:600 17px "JetBrains Mono",monospace}
+.now{display:flex;justify-content:space-between;align-items:center;background:var(--tape);border-radius:10px;padding:6px 12px;margin:0 0 12px;font-weight:600;font-size:15px}.now b{font:700 22px "JetBrains Mono",monospace}
+.vols{display:flex;flex-wrap:wrap;gap:12px;margin:18px 0}.vol{border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-size:15px}.vol b{font-family:"JetBrains Mono",monospace;margin-right:8px}
+.strength{background:#fff;border:1.8px solid var(--ink);border-radius:16px;padding:18px 20px;margin:0 0 14px}
+.quote{font-size:16px;border:1.4px dashed var(--ink);border-radius:12px;padding:8px 12px;margin:8px 0 0}
+.rec{background:#fff;border:2px solid var(--ink);border-radius:18px;padding:20px 22px;margin:0 0 16px;display:grid;grid-template-columns:44px 1fr;gap:14px}
+.rec .num{width:40px;height:40px;border-radius:50%;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font:700 18px "JetBrains Mono",monospace}
+.rec .try{background:var(--tape);border-radius:10px;padding:10px 14px;margin-top:10px}
+.rec label{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-weight:600;cursor:pointer}.rec input{width:20px;height:20px;accent-color:#1f1f1c;margin-top:3px}
+.tag{display:inline-block;border:1.4px solid var(--ink);border-radius:999px;padding:1px 10px;font-size:13px;font-weight:600;margin-left:8px;vertical-align:middle}
+table{border-collapse:collapse;width:100%;font-size:15px}td{border-top:1px solid var(--line);padding:8px 6px;vertical-align:top}
+.draft{position:fixed;top:12px;right:12px;background:var(--tape);border:2px solid var(--ink);border-radius:10px;padding:4px 12px;font-weight:700}
+details{border:1.6px solid var(--ink);border-radius:14px;padding:12px 16px;margin:12px 0;background:#fff}summary{font-weight:700;cursor:pointer}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:15px;font-weight:600;padding-bottom:14px;margin-bottom:40px;border-bottom:1.6px solid var(--ink)}
+.topbar a,.credit a{color:var(--ink)}
+.credit{margin-top:80px;border:2px solid var(--ink);border-radius:18px;padding:22px 24px;background:#fff}
+.credit p{margin:0 0 14px;font-size:18px}.socials{display:flex;flex-wrap:wrap;gap:10px}
+.socials a{display:inline-flex;align-items:center;gap:8px;border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-weight:600;font-size:15px;text-decoration:none}
+.socials a:hover{background:var(--tape)}.socials svg{width:16px;height:16px}
+@media(max-width:700px){.dsk{display:none}.mob{display:block}body{font-size:17px}.cards{grid-template-columns:1fr}.hab{grid-template-columns:1fr 64px 46px}h2{font-size:26px;margin-top:56px}}
+@media print{.rec input{display:none}main{padding-top:0}}
+'''
+
+def scorecard(agg, proof=None):
+    out = []
+    for g in agg['groups']:
+        rows = ''
+        for h in g['habits']:
+            if not h['enough']:
+                rows += f'<div class="hab"><span>{E(h["name"])}</span><span class="thin">too few cases</span><span class="n">–</span></div>'; continue
+            t = h['trend']; arrow = ''
+            if t.get('early') is not None and t.get('late') is not None:
+                d = t['late'] - t['early']; arrow = ' ↑' if d > 0.1 else (' ↓' if d < -0.1 else '')
+            rows += f'<div class="hab"><span>{E(h["name"])}</span><span class="m"><i style="width:{100 * h["strict"]:.0f}%"></i></span><span class="n">{pct(h["strict"])}{arrow}</span></div>'
+        lt, ln = g.get('late'), g.get('late_n') or 0
+        if lt is not None and ln >= 10 and g['strict'] is not None:  # where they are now leads; the year average is context
+            lp = agg.get('periods', {}).get('late') or ['', '']
+            when = f'{mname(lp[0][:7])} to {mname(lp[1][:7])}' if lp[0] else 'the last third of your year'
+            head = f'<div class="big">{pct(lt)}</div><p class="sys">{E(when)}, {ln} chances judged</p><div class="avg"><span>Year average</span><b>{pct(g["strict"])}</b></div>'
+        else:
+            head = f'<div class="big">{pct(g["strict"])}</div><p class="sys">across the year</p>'
+        out.append(f'<div class="card"><h3>{E(g["name"])}</h3><p class="thin">{E(g["tagline"])}</p>{head}{rows}</div>')
+    return '<div class="cards">' + ''.join(out) + '</div><p class="thin">Big number: the last third of your window. Bars and ↑ ↓: each habit across the whole window, with an arrow when it moved more than 10 points from the first third to the last.</p>'
+
+SITE = 'https://alexgreenshpun.com'
+SOCIALS = [('LinkedIn', 'https://linkedin.com/in/alexgreensh', '<rect x="2" y="2" width="20" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10v7M7 7v.01M11 17v-7M11 13a3 3 0 0 1 6 0v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'),
+           ('X', 'https://x.com/alexgreensh', '<path d="M4 4l16 16M20 4L4 20" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>'),
+           ('GitHub', 'https://github.com/alexgreensh', '<path d="M9 19c-4 1.3-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>')]
+
+def credit():
+    links = ''.join(f'<a href="{u}" rel="noopener" target="_blank"><svg viewBox="0 0 24 24" aria-hidden="true">{ic}</svg>{n}</a>' for n, u, ic in SOCIALS)
+    return (f'<footer class="credit"><p>Created by <b>Alex Greenshpun</b>. Visit <a href="{SITE}" rel="noopener" target="_blank">alexgreenshpun.com</a> to learn more.</p>'
+            f'<div class="socials"><a href="{SITE}" rel="noopener" target="_blank">alexgreenshpun.com</a>{links}</div></footer>')
+
+def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
+    name = narr.get('name'); title = f'{name}\'s year with agents' if name else 'Your year with agents'
+    hl = E(narr.get('headline', ''))
+    if narr.get('headline_highlight') and E(narr['headline_highlight']) in hl:
+        hl = hl.replace(E(narr['headline_highlight']), f'<span class="tape">{E(narr["headline_highlight"])}</span>', 1)
+    plates, strip, dropped = proof_section(proof, role)
+    own = os.path.join(WORK_DIR, 'map.html')  # the person's own published version of this chart wins over ours
+    pm, pmp = parallel_map(proof), parallel_map(proof, phone=True); pmap = ''
+    if os.path.exists(own): pmap = open(own).read()
+    elif pm:
+        mo, nx, ny = pm[2][-1]; bd = proof['metrics']['agents_per_day'].get('busiest_day', {}).get(mo)
+        cap = (f'Where you sit on Nader Dabit\'s spectrum, one dot per month. Across: agents a day, every agent session including subagents'
+               f'{f" (busiest day in {mname(mo)}: {bd:,})" if bd else ""}. Up: commits per million tokens the AI wrote. '
+               f'The corner is where his chart says to aim: many agents, and every token landing.')
+        pmap = (f'<figure class="plate"><div class="dsk">{svg(pm[0], pm[1], "Parallel map")}</div><div class="mob">{svg(pmp[0], pmp[1], "Parallel map")}</div>'
+                f'<figcaption>{E(cap)}</figcaption></figure>')
+    quality = [p for k, p in plates if k == 'quality']; other = [p for k, p in plates if k != 'quality']
+    st = ''.join(f'<div class="strength"><h3>{E(x["name"])} <span class="tag">{pct(x["strict"])}</span></h3>'
+                 + ''.join(f'<p class="quote">{E(e["why"] or e["quote"])}</p>' for e in x['examples'][:2]) + '</div>' for x in agg['strengths'])
+    hi = ''.join(f'<div class="strength"><h3>{E(h["title"])}</h3><p>{E(h["text"])}</p></div>' for h in narr.get('highlights', []))
+    recs = ''
+    for i, r in enumerate(narr.get('recs', []), 1):
+        lvl = {'new': 'starting out', 'pro': 'for pros'}.get(r.get('level'), '')
+        recs += (f'<div class="rec"><div class="num">{i}</div><div><h3>{E(r["title"])}{f"<span class=tag>{lvl}</span>" if lvl else ""}</h3>'
+                 f'<p>{E(r["why"])}</p><div class="try"><b>Try this:</b> {E(r["try"])}</div>'
+                 f'<label><input type="checkbox" data-k="rec{i}"> I\'ll try this next week</label></div></div>')
+    g_rows = ''.join(f'<tr><td>{E(k)}</td><td>{E(v)}</td></tr>' for k, v in [
+        ('Window', f'{proof["window"][0]} to {proof["window"][1]}'),
+        ('Sources', ', '.join(meta.get('tools', [])) or 'see meta.json'),
+        ('Cloud work', f'{meta.get("cloud_in", 0):,} Claude Code web sessions pulled down and counted. '
+                       + (f'Not on this machine, so not counted: {", ".join(meta["cloud_missing"])}. If you work there a lot, your agents did more than this report shows.' if meta.get('cloud_missing') else 'No other cloud tools found.')),
+        ('Scored', f'{agg["episodes"]} tasks from {agg["sessions"]} sampled sessions, judged against 26 habits'),
+        ('Credited to your system', f'{agg.get("via", {}).get("system", 0)} habit calls came from your standing rules, skills or memory, and {agg.get("via", {}).get("other-session", 0)} from checks you ran in other sessions on the same work'),
+        ('Judge check', f'{spot["agreed"]} of {spot["checked"]} re-judged habits agreed with the scorer' if spot else 'not done (draft)'),
+        ('Label check', '; '.join(f'{m["label"]}: {m["handcheck"]}' for m in proof['metrics'].values() if m['label_based']) or 'none needed'),
+        ('Left out', '; '.join(dropped) or 'nothing failed its checks'),
+        ('Too few cases', ', '.join(h['name'] for g in agg['groups'] for h in g['habits'] if not h['enough']) or 'none'),
+        ('Not counted as you', f'{proof.get("harness_sessions", 0):,} sessions a test suite started; {proof.get("model_calls", 0):,} plain model calls (graders, evals, pings, memory indexing), counted for no one; {proof.get("system_started", 0):,} sessions your agents and automations started (their prompts are not counted as your messages)'),
+        ('Notes', ' '.join(proof.get('notes', [])) or 'none'),
+        ('Privacy', 'Built on this computer from your own files. Nothing was uploaded.')])
+    fonts = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&'
+             'family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">') if web_fonts else ''
+    flow_svg = flow(agg).replace('<figure class="plate">', '<figure class="plate"><div class="dsk">', 1).replace('</svg><figcaption>', '</svg></div><div class="mob">' + flow_mobile(agg) + '</div><figcaption>', 1)
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{E(title)}</title>{fonts}<style>{CSS}</style></head><body>{DEFS}{'<div class="draft">DRAFT</div>' if draft else ''}<main>
+<div class="topbar"><span>Loopback</span><span>Created by <a href="{SITE}" rel="noopener" target="_blank">Alex Greenshpun</a></span></div>
+<h1>{E(title)}</h1>
+<p class="dek">{E(narr.get('story', ''))}</p>
+<p class="meta">{proof['window'][0]} to {proof['window'][1]} · {agg['episodes']} tasks scored · {', '.join(E(t) for t in meta.get('tools', []))}</p>
+<p class="headline">{hl}</p>
+{flow_svg}
+<h2>Your six groups of habits</h2>
+<p>Each group is scored only on tasks where its habits had a real chance to show up. Short tasks that went fine are not counted against you.</p>
+{scorecard(agg, proof)}
+<h2>What you do best</h2>
+{st or '<p>Not enough evidence yet to name a strength with confidence. Score more sessions for a sharper read.</p>'}{hi}
+<h2>Did the work get better?</h2>
+<p>Quality numbers first: things that went wrong, or got caught before they could. Volume numbers sit apart, because more is not the same as better.</p>
+{''.join(quality) or '<p>No quality numbers had enough data in this window.</p>'}
+<div class="vols">{strip}</div>
+<h2>How much the agents carry</h2>
+{pmap}
+{''.join(other)}
+<h2>Your next moves</h2>
+{recs}
+<h2>How we counted</h2>
+<table>{g_rows}</table>
+<details><summary>Why some numbers are missing</summary><p>Counts built from labels, like commits titled "fix", measure how people wrote, and writing style changes over a year. Every number like that was read by hand first, and dropped when the label could not be trusted. Totals leave out reports, logs and version bumps. Fix counts are never shown as quality: more fixes can just mean your checks caught more before it shipped.</p></details>
+{credit()}
+</main><script>document.querySelectorAll('input[data-k]').forEach(function(c){{var k='ayr-'+c.dataset.k;try{{c.checked=localStorage.getItem(k)==='1';c.onchange=function(){{localStorage.setItem(k,c.checked?'1':'0')}}}}catch(e){{}}}});</script>
+</body></html>'''
+
+WORK_DIR = '.'
+
+def main(a):
+    global WORK_DIR; WORK_DIR = a.work
+    meta = J(a.work, 'meta.json'); proof = J(a.work, 'proof.json'); agg = J(a.work, 'aggregate.json')
+    narr = J(a.work, 'narrative.json'); spot = J(a.work, 'spotcheck.json', False)
+    errs = guards(a.work, proof, agg, narr, spot, a.draft)
+    role = narr.get('role') or meta.get('role') or 'both'
+    out = a.out or os.path.join(a.work, 'report.html')
+    open(out, 'w').write(page(meta, proof, agg, narr, spot, role, a.draft, a.web_fonts))
+    print(f'Report written: {out}')
+    for e in errs: print('DRAFT, still open:', e)
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--work', required=True); ap.add_argument('--out'); ap.add_argument('--draft', action='store_true'); ap.add_argument('--web-fonts', action='store_true')
+    main(ap.parse_args())

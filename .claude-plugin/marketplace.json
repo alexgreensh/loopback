@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "alexgreensh-loopback",
+  "owner": { "name": "Alex Greenshpun", "email": "alexgreensh@users.noreply.github.com" },
+  "metadata": { "description": "Your year with AI agents, looked back on honestly" },
+  "plugins": [
+    {
+      "name": "loopback",
+      "source": "./",
+      "description": "A private, honest year-in-review of how you work with AI agents: 26 habits, proof from your own history, and next moves.",
+      "version": "0.1.0",
+      "author": { "name": "Alex Greenshpun", "url": "https://linkedin.com/in/alexgreensh" },
+      "homepage": "https://github.com/alexgreensh/loopback",
+      "license": "Apache-2.0"
+    }
+  ]
+}
