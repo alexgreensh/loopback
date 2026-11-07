@@ -11,6 +11,8 @@ sessions for the scoring subagents). It reads only the session-log paths below a
 opens files whose names suggest credentials, and it never sends anything anywhere.
 """
 import argparse, collections, datetime as dt, glob, json, os, random, re, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cursor_history
 
 HOME = os.path.expanduser('~')
 SKIP_NAME = re.compile(r'cred|token|oauth|auth|cookie|secret|key|password|\.env', re.I)
@@ -369,15 +371,16 @@ SOURCES = [
     ('Codex', 'codex', HOME + '/.codex/sessions/*/*/*/*.jsonl', codex),
     ('Gemini CLI', 'gemini', HOME + '/.gemini/tmp/*/chats/session-*.json', gemini),
     ('Factory Droid', 'droid', HOME + '/.factory/sessions/*/*.jsonl', droid),
+    ('Cursor CLI', 'cursor', cursor_history.cli_root() + '/projects/*/agent-transcripts/**/*.jsonl', cursor_history.cli_session),
 ]
 DBS = [('Codex (older threads)', lambda: codex_db(have=[os.path.basename(p) for p in files(HOME + '/.codex/sessions/*/*/*/*.jsonl')])),
-       ('Devin CLI', lambda: devin_db()), ('Antigravity', lambda: antigravity())]
+       ('Devin CLI', lambda: devin_db()), ('Antigravity', lambda: antigravity()), ('Cursor IDE', lambda: cursor_history.ide_sessions())]
 CLOUD_ONLY = [('Devin cloud (app.devin.ai)', HOME + '/.local/share/devin'), ('Codex Cloud', HOME + '/.codex'),
               ('Cowork cloud tasks', HOME + '/Library/Application Support/Claude'), ('Factory Droid Computers', HOME + '/.factory')]  # shown when the local tool is installed
-NOT_YET = [('Cursor', HOME + '/Library/Application Support/Cursor'), ('Windsurf (encrypted)', HOME + '/.codeium/windsurf/cascade'), ('GitHub Copilot CLI', HOME + '/.copilot/history-session-state'), ('Kiro', HOME + '/Library/Application Support/Kiro')]
+NOT_YET = [('Windsurf (encrypted)', HOME + '/.codeium/windsurf/cascade'), ('GitHub Copilot CLI', HOME + '/.copilot/history-session-state'), ('Kiro', HOME + '/Library/Application Support/Kiro')]
 
 def files(pattern):
-    return [p for p in glob.glob(pattern) if safe(p) and os.path.isfile(p)]
+    return [p for p in glob.glob(pattern, recursive='**' in pattern) if safe(p) and os.path.isfile(p)]
 
 def discover(a):
     print('Agent history found on this machine (read locally, nothing is sent):\n')

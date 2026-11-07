@@ -97,6 +97,7 @@ The full rubric, with what counts and what earns credit through your system, is 
 | Factory Droid | `~/.factory/sessions/` |
 | Devin CLI | its local sessions database |
 | Antigravity and `agy` | conversation summaries and plain transcripts |
+| Cursor (IDE and CLI) | its local chat database and `~/.cursor/projects/` |
 | Gemini CLI | `~/.gemini/tmp/*/chats/` |
 | Claude.ai and ChatGPT | your data export, passed with `--export` |
 

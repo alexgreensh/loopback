@@ -11,13 +11,15 @@
 | Factory Droid | `~/.factory/sessions/*/*.jsonl` (+ `.settings.json`) | `droid exec` sessions count as the system. |
 | Devin CLI | `~/.local/share/devin/cli/sessions.db` (read-only) | Full transcripts for recent sessions, typed prompts only for older ones. |
 | Antigravity and `agy` | `~/.gemini/antigravity*/conversation_summaries.db` (read-only) + `brain/*/.system_generated/logs/transcript.jsonl` | The conversation files are encrypted; summaries and plain transcripts are not. The IDE reports as `antigravity`, the CLI as `agy`. |
+| Cursor IDE | `User/globalStorage/state.vscdb` under Cursor's app folder (read-only) | Agent and Composer chats. Messages often carry no time of their own, so they are spread between the chat's first and last update. Cursor publishes no schema; fields it drops are left out, never guessed. |
+| Cursor CLI | `~/.cursor/projects/*/agent-transcripts/` (+ `subagents/`) | No times inside the file; the file's creation and last write bound the chat. |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.json` | Short; many sessions are one-liners. Some "user" turns are prompts Gemini wrote for its own helper agents; scorers skip those. |
 | Claude.ai export | Settings > Privacy > Export data, then `--export <folder>` | Best source for non-developers. Project chats are marked, so saved instructions count as their system. |
 | ChatGPT export | Settings > Data controls > Export data, then `--export <folder>` | Custom GPT chats are marked like projects. |
 
 Briefs an orchestrator writes to a delegate ("You are the reviewer...", "Read ../briefs/x.md and do the whole task") and bot relays of the person's phone messages are told apart from typing in every tool.
 
-Found but not read in this version: Cursor, Windsurf (its history is encrypted), GitHub Copilot CLI, Kiro. Tell the person their history there is not in the report rather than guessing at it.
+Found but not read in this version: Windsurf (its history is encrypted), GitHub Copilot CLI, Kiro. Tell the person their history there is not in the report rather than guessing at it.
 
 ## Never read
 Files whose names suggest credentials (auth, token, oauth, cookie, key, secret, .env) are skipped by the script. Do not open them yourself either, even when a session mentions them.
