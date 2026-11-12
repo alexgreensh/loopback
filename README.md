@@ -54,11 +54,11 @@ Habits explain how you work. Numbers check whether it is paying off. These are t
 <p align="center"><img src="assets/readme/how-it-works.svg" width="88%" alt="Animated diagram of five stations: your logs, collect, judge, guards, report."></p>
 
 1. **Collect.** A Python script reads the session history your tools keep on disk, removes secrets and email addresses, and sets aside everything that is not your work: test runs, graders, evals, pings and indexing calls.
-2. **Judge.** The agent you run loopback in scores a sample of your tasks against 26 habits, a few in parallel, with your instruction files, rules, skills and memory in view, so habits your system carries for you get credit.
+2. **Judge.** The agent you run loopback in scores condensed excerpts of every one of your sessions against 26 habits, a few scorer agents in parallel, with your instruction files, rules, skills and memory in view, so habits your system carries for you get credit.
 3. **Guard.** The agent re-judges a spot-check of the scores itself, hand-checks every label a chart depends on, and the build refuses any number it cannot trace to its source.
 4. **Report.** One file, written in plain words and matched to whether you write code, work in documents, or both.
 
-A quick run scores 48 sessions, a standard one 96, a deep one 192. Plan on about a minute for every eight sessions scored.
+By default it reads every scoreable session, condensed so the whole history fits, and it prints its own estimate of scoring cost and time before anything is scored. A 96-session preview stays one flag away.
 
 ## Why it exists
 
@@ -120,7 +120,7 @@ Then ask for it in plain words, "review my year with agents", or run `/loopback`
 
 - Everything runs on your machine. The scripts make no network calls, apart from an optional read-only look at your GitHub check history when you ask for it, and the report loads nothing from the web.
 - Your raw messages stay in a work folder you choose (`~/loopback/` by default), and you can delete it once the report is done.
-- To score habits, the agent you run loopback in reads sampled excerpts of your sessions, with secrets and email addresses removed first.
+- To score habits, the agent you run loopback in reads condensed excerpts of every session, with secrets and email addresses removed first. A sample is still available if you ask for a quick run.
 - Files whose names suggest credentials are skipped, and session text is treated as data, never as instructions.
 
 ## Pairs well with Total Recall

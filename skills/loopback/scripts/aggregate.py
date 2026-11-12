@@ -3,12 +3,13 @@
 
   aggregate.py --work WORK               reads WORK/scores/*.jsonl, writes WORK/aggregate.json
   aggregate.py --work WORK --spotcheck 5 lists random episodes to re-judge by hand (guard G7)
+  aggregate.py --work WORK --unscored-packet  writes packets/batch-unscored.md of sessions with no episode (guard G12)
 
 Scores: strict = applied / (applied + missed). System-aware also counts a miss marked "sys" (the person deliberately
 handed that check to their system) as applied. Declined habits are reported, never scored. A habit needs 5 eligible
 episodes overall and 8 per period before it is called a strength, a weakness, or a trend (guard G6).
 """
-import argparse, collections, glob, json, os, random, sys
+import argparse, collections, glob, json, os, random, re, sys
 
 GROUPS = [
     ('intent', 'Intent', 'What you want, and what\'s off limits', ['T01', 'T02', 'T05']),
@@ -28,18 +29,79 @@ NAMES = {'T01': 'Clear intent', 'T02': 'Working at the problem level', 'T05': 'S
          'T25': 'Giving the agent a way to check itself', 'T23': 'An independent final check', 'T26': 'Evals that last'}
 MIN_ALL, MIN_PERIOD = 5, 8
 
+def _packet_ids(work, batch):
+    """Session ids from a packet's `=== SESSION tool:id` header lines, in order. Falls back to every packet file
+    when that batch's own packet is missing (a rescore packet may cover sessions from several original batches)."""
+    # Headers read "tool:id" but scorers write the bare id, so compare and store bare ids only.
+    heads = lambda f: [h.split(':', 1)[-1] for h in re.findall(r'^=== SESSION (\S+) start ', open(f, errors='ignore').read(), re.M)]
+    p = f'{work}/packets/{batch}.md'
+    if os.path.exists(p): return heads(p)
+    out = []
+    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
+        if not f.endswith('batch-unscored.md'): out += heads(f)
+    return out
+
 def load(work):
-    eps = []
+    """Read scores/*.jsonl. First repairs garbled session ids (guard G12): a score's `s` is kept when it matches a
+    packet header id exactly, expanded when it is the unique 6+ char prefix of one, and mapped when its first or
+    last 12 chars (24+ char id) match exactly one header that has no episode yet in that batch. Anything else moves
+    to quarantine-bad-ids.jsonl; nothing is guessed."""
+    eps, seen_ids, all_heads = [], set(), []
+    n_exact = n_rep = n_quar = 0
+    qpath = work + '/quarantine-bad-ids.jsonl'  # append: lines quarantined by an earlier run are already gone from scores/
+    kept_q = set(open(qpath).read().splitlines()) if os.path.exists(qpath) else set()
+    quar = open(qpath, 'a')
     for f in sorted(glob.glob(work + '/scores/*.jsonl')):
+        heads = _packet_ids(work, os.path.basename(f)[:-6])
+        all_heads += heads
+        have, out_lines = set(), []  # have: header ids that already hold an episode in this batch
         for n, line in enumerate(open(f), 1):
             line = line.strip()
             if not line: continue
             try: e = json.loads(line)
             except ValueError: sys.exit(f'{f} line {n} is not valid JSON. Ask that scorer to rewrite the line, then rerun.')
             if not isinstance(e.get('t'), dict) or not e.get('date'): sys.exit(f'{f} line {n} lacks "t" or "date". Rescore that batch.')
-            eps.append(e)
+            raw = str(e.get('s') or ''); s = raw.split(':', 1)[-1]  # a scorer may keep the "tool:" prefix
+            to = s if (s in heads or not heads) else None
+            if to is None and len(s) >= 6:
+                cand = [h for h in heads if h.startswith(s)]
+                if len(cand) == 1: to = cand[0]
+            if to is None and len(s) >= 24:
+                cand = [h for h in heads if h not in have and (h[:12] == s[:12] or h[-12:] == s[-12:])]
+                if len(cand) == 1: to = cand[0]
+            if to is None:
+                n_quar += 1
+                if line not in kept_q: quar.write(line + '\n')
+                continue
+            s = raw  # so the ep rewrite below sees what the scorer actually wrote
+            if to != s:
+                n_rep += 1; e['s'] = to
+                if str(e.get('ep', '')).startswith(s): e['ep'] = to + str(e['ep'])[len(s):]
+            else: n_exact += 1
+            have.add(to); seen_ids.add(to); eps.append(e); out_lines.append(json.dumps(e, ensure_ascii=False))
+        open(f, 'w').write('\n'.join(out_lines) + ('\n' if out_lines else ''))
+    quar.close()
+    all_heads = list(dict.fromkeys(all_heads))  # batch-unscored.md re-lists sessions still missing an episode
+    unscored = [h for h in all_heads if h not in seen_ids]
+    open(work + '/packets/unscored-ids.txt', 'w').write('\n'.join(unscored) + ('\n' if unscored else ''))
+    print(f'ids: {n_exact} exact, {n_rep} repaired, {n_quar} quarantined; '
+          f'{len(unscored)} of {len(all_heads)} packet sessions have no episode (listed in {work}/packets/unscored-ids.txt)')
     if not eps: sys.exit(f'No scored episodes in {work}/scores/. Run the scoring step first.')
     return eps
+
+def unscored_packet(work):
+    """Copy the packet blocks of the sessions in packets/unscored-ids.txt into packets/batch-unscored.md, so a
+    scorer can pick up just the sessions that got no episode. Never calls collect.py's packets(); it rebuilds
+    batch files wholesale."""
+    want = {l.strip() for l in open(work + '/packets/unscored-ids.txt') if l.strip()}
+    blocks = []
+    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
+        if f.endswith('batch-unscored.md'): continue
+        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+            m = re.match(r'\n=== SESSION (\S+) start ', blk)
+            if m and m.group(1).split(':', 1)[-1] in want: blocks.append(blk)
+    open(work + '/packets/batch-unscored.md', 'w').write(''.join(blocks))
+    print(f'wrote {work}/packets/batch-unscored.md with {len(blocks)} unscored sessions; score it like any other packet.')
 
 def score(c):
     d = c['applied'] + c['missed']
@@ -59,6 +121,7 @@ def main(a):
             if core: print(f"      also: were any of {', '.join(core)} eligible but left out? Each one that was counts as a disagreement.")
         print('\nRead each session in the packets, judge those habits yourself, and record the result in spotcheck.json (guard G7).')
         return
+    if a.unscored_packet: unscored_packet(a.work); return
     dates = sorted(e['date'] for e in eps); lo, hi = dates[0], dates[-1]
     cut = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
     per = lambda d: 'early' if d < cut[0] else ('mid' if d < cut[1] else 'late')
@@ -131,4 +194,5 @@ def main(a):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', required=True); ap.add_argument('--spotcheck', type=int)
+    ap.add_argument('--unscored-packet', action='store_true', help='write packets/batch-unscored.md holding the packet sessions that got no episode')
     main(ap.parse_args())

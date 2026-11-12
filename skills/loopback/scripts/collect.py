@@ -2,13 +2,13 @@
 """Find and read a person's own agent history, locally. Standard library only.
 
   collect.py discover [--export PATH ...]
-  collect.py extract --out WORK [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--export PATH ...] [--sample N]
-  collect.py packets --out WORK --sample N      re-sample scoring packets from an earlier extract
+  collect.py extract --out WORK [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--export PATH ...] [--sample N|all]
+  collect.py packets --out WORK [--sample N|all]    re-pack scoring packets from an earlier extract
 
 discover prints what it found; nothing is copied. extract writes WORK/sessions.jsonl (one normalised record per
-session, secrets redacted), WORK/stats.json (monthly counts for proof.py) and WORK/packets/batch-NN.md (sampled
-sessions for the scoring subagents). It reads only the session-log paths below and the exports you name. It never
-opens files whose names suggest credentials, and it never sends anything anywhere.
+session, secrets redacted), WORK/stats.json (monthly counts for proof.py) and WORK/packets/batch-NN.md (condensed
+sessions for the scoring subagents, every scoreable session by default). It reads only the session-log paths below
+and the exports you name. It never opens files whose names suggest credentials, and it never sends anything anywhere.
 """
 import argparse, collections, datetime as dt, glob, json, os, random, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -464,11 +464,13 @@ def extract(a):
             'tools': sorted({r['tool'] for r in recs}), 'sessions': len(recs),
             'cloud_in': sum(1 for r in recs if r.get('cloud')), 'cloud_missing': [n for n, sign in CLOUD_ONLY if os.path.exists(sign)],
             'first_session': min((r['start'] for r in recs), default=''), 'last_session': max((r['start'] for r in recs), default='')}
-    json.dump(meta, open(a.out + '/meta.json', 'w'), indent=1)
-    stats(recs, a.out); packets(recs, a.out, a.sample)
     print(f'{len(recs)} sessions in window from {len({r["tool"] for r in recs})} tools -> {a.out}/sessions.jsonl')
     if copies: print(f'  {copies} sessions were full copies of others (forks, resumes); copied messages and actions are counted once')
     for k, v in bad.items(): print(f'  skipped {v} unreadable {k} files')
+    stats(recs, a.out)
+    info = packets(recs, a.out, a.sample, batch_size=a.batch_size, max_chars=a.max_chars)
+    meta['coverage'] = info['coverage']; meta['pool_size'] = info['pool_size']; meta['scored_sessions'] = info['sessions']
+    json.dump(meta, open(a.out + '/meta.json', 'w'), indent=1)
 
 CORR = re.compile(r"^(no[,.! ]|nope|wrong|that'?s (not|wrong)|not what i|you (missed|forgot|didn'?t)|why did you|stop\b|undo|revert that|"
                   r"still (broken|wrong|not)|doesn'?t work|didn'?t work|try again)", re.I)
@@ -492,29 +494,50 @@ def stats(recs, out):
     samples = {mo: random.sample(v, min(50, len(v))) for mo, v in hc.items()}
     json.dump({'months': {k: dict(v) for k, v in sorted(m.items())}, 'corrections_sample': samples}, open(out + '/stats.json', 'w'), indent=1)
 
-def timeline(r, max_msgs=40):
-    """Person messages in order, with the agent's actions between them compressed to one line, so a scorer can see
-    whether the agent looked before it changed things. The last replies are kept as short excerpts."""
-    ev = [(t, 0, 'P', x) for t, x in r['typed']] + [(t, 1, 'A', a) for t, a in r['actions']] + [(t, 2, 'R', x) for t, x in r['replies']]
-    ev.sort(key=lambda e: (e[0], e[1])); lines, run, shown = [], [], 0
+def _render(ev, keep, pcap):
+    """Render the event list: person messages in order (the indexes in `keep`, or all when keep is None), agent
+    actions between them collapsed to one line of at most 12 distinct items, reply excerpts capped at ~300 chars.
+    When keep drops the middle of a session, one line says how many person messages it held."""
+    lines, run, dropped, gap = [], [], 0, False
     def flush():
         if run:
             c = []
             for a in run:
                 if c and c[-1][0] == a: c[-1][1] += 1
                 else: c.append([a, 1])
-            lines.append('    agent: ' + ', '.join(f'{a} x{n}' if n > 1 else a for a, n in c[:30]) + (' ...' if len(c) > 30 else ''))
+            lines.append('    agent: ' + ', '.join(f'{a} x{n}' if n > 1 else a for a, n in c[:12]) + (' ...' if len(c) > 12 else ''))
             run.clear()
-    for t, _, k, x in ev:
+    for t, _, k, i, x in ev:
+        if k == 'P' and keep is not None and i not in keep:
+            flush(); dropped += 1; gap = True; continue
+        if gap:
+            if k != 'P': continue  # inside the dropped stretch: its agent acts and replies go with it
+            gap = False; lines.append(f'... {dropped} person messages in the middle not shown'); dropped = 0
         if k == 'A': run.append(x); continue
         flush()
-        if k == 'P':
-            shown += 1
-            if shown <= max_msgs: lines.append(f'[{t[5:16]}] PERSON: {x}')
-            elif shown == max_msgs + 1: lines.append(f'... {len(r["typed"]) - max_msgs} more person messages not shown')
-        else: lines.append(f'[{t[5:16]}] AGENT (reply excerpt): {x}')
+        if k == 'P': lines.append(f'[{t[5:16]}] PERSON: {x if len(x) <= pcap else x[:pcap] + " [cut]"}')
+        else: lines.append(f'[{t[5:16]}] AGENT (reply excerpt): {x if len(x) <= 300 else x[:300] + " [cut]"}')
     flush()
+    if gap: lines.append(f'... {dropped} person messages in the middle not shown')
     return '\n'.join(lines) if lines else '(no readable messages)'
+
+def timeline(r, max_chars=6000):
+    """Person messages in order, with the agent's actions between them compressed to one line, so a scorer can see
+    whether the agent looked before it changed things. Compacted to fit max_chars: person messages capped near 700
+    chars each, then a still-long session keeps only its first and last six person messages, the middle one line."""
+    ev = [(t, 0, 'P', i, x) for i, (t, x) in enumerate(r['typed'])] \
+       + [(t, 1, 'A', 0, a) for t, a in r['actions']] + [(t, 2, 'R', 0, x) for t, x in r['replies']]
+    ev.sort(key=lambda e: (e[0], e[1]))
+    out = _render(ev, None, 700)
+    if len(out) > max_chars:
+        n = len(r['typed']); keep = set(range(6)) | set(range(max(6, n - 6), n))
+        for cap in (700, 400, 240):
+            out = _render(ev, keep, cap)
+            if len(out) <= max_chars: break
+    if len(out) > max_chars:  # last resort, keep head and tail so the ending survives
+        h = (max_chars - 8) // 2
+        out = out[:h].rstrip() + '\n[cut]\n' + out[h - max_chars + 8:].lstrip()
+    return out
 
 def _checks_index(recs):
     """Sessions that checked work: a review/test/audit skill ran, or another tool was asked to review."""
@@ -581,16 +604,38 @@ def later_checks(r, idx, days=3):
     keep = sorted({id(c): c for c in keep}.values(), key=lambda c: c['start'])
     return [f"{c['start'][:16].replace('T', ' ')} {c['tool']}: {c['what']}" for c in keep]
 
-def packets(recs, out, n, ids=None, ci=False):
+FIXED_OVERHEAD = 100000  # the scorer's own setup per batch; measured 2026-11-12, 59 Opus scorers, 24-session packets: ~145k tokens per batch in total
+PARALLEL = 6            # scorer subagents run up to six at a time
+
+def _estimate(n_sessions, n_batches, packet_chars, sys_chars, rubric_chars):
+    """Rough scoring cost in tokens: every batch re-loads the scorer's setup, the rubric and the system card once,
+    then reads its packet; each scored session also writes ~400 output tokens. Time is ~1 min per 8 sessions
+    spread across the parallel scorers; rough on purpose."""
+    tok = lambda c: c // 4
+    est = n_batches * (FIXED_OVERHEAD + tok(rubric_chars) + tok(sys_chars)) + tok(packet_chars) + n_sessions * 400
+    return est, max(1, round(n_sessions / 8 / PARALLEL))
+
+def _est_line(n_sessions, n_batches, batch_size, est, mins):
+    e = f'~{est / 1e6:.1f}M' if est >= 1e6 else f'~{est / 1e3:.0f}k'
+    return (f'{n_sessions:,} sessions -> {n_batches} batches of up to {batch_size}. '
+            f'Estimated {e} tokens to score, about {mins} min at {PARALLEL} in parallel.')
+
+def packets(recs, out, n='all', ids=None, ci=False, batch_size=24, max_chars=6000):
     if 'noise' not in (recs[0] if recs else {}): mark_templates(recs)
     pool = [r for r in recs if not r['subagent'] and r.get('interactive', True) and not r.get('templated') and not r.get('noise')
             and not (r.get('harness') or is_harness(r.get('cwd')))
             and len(r['typed']) >= 2]
     if ids:  # re-score the same sessions after a rubric change, so the before/after compares like with like
+        mode = 'ids'
         want = [x.strip().split(':', 1)[-1] for x in open(ids) if x.strip()]
         byid = {r['id']: r for r in recs}; pick = [byid[i] for i in want if i in byid]
         if len(pick) < len(want): print(f'  {len(want) - len(pick)} of the listed sessions are not in this extract; skipped.')
+    elif str(n).strip().lower() == 'all':
+        mode = 'all'; pick = sorted(pool, key=lambda r: r['start'])  # every scoreable session, in time order
     else:
+        mode = 'sample'
+        try: n = int(n)
+        except (TypeError, ValueError): sys.exit('--sample takes a number of sessions or "all" (the default)')
         by = collections.defaultdict(list)
         for r in pool: by[r['month']].append(r)
         random.seed(11); pick = []
@@ -608,17 +653,32 @@ def packets(recs, out, n, ids=None, ci=False):
     _PROJ.update(n.lower() for n in {os.path.basename((r.get('cwd') or '').rstrip('/')) for r in recs}
                  if len(n) >= 6 and n not in GENERIC and not n.startswith(('.', '_', 'tmp')) and not re.search(r'\d{4}|[0-9a-f]{8}', n))
     for f in glob.glob(out + '/packets/batch-*.md'): os.remove(f)
-    for b in range(0, len(pick), 8):
-        with open(f'{out}/packets/batch-{b // 8 + 1:02d}.md', 'w') as f:
-            for r in pick[b:b + 8]:
-                f.write(f"\n=== SESSION {r['tool']}:{r['id']} start {r['start'][:10]} {'(project/saved instructions)' if r.get('project') else ''}\n")
-                f.write(timeline(r) + '\n')
+    packet_chars = 0
+    for b in range(0, len(pick), batch_size):
+        with open(f'{out}/packets/batch-{b // batch_size + 1:02d}.md', 'w') as f:
+            for r in pick[b:b + batch_size]:
+                hdr = f"\n=== SESSION {r['tool']}:{r['id']} start {r['start'][:10]} {'(project/saved instructions)' if r.get('project') else ''}\n"
                 lc = later_checks(r, idx)
-                f.write('--- Checks on the same project in other sessions (this session to 3 days after):\n'
-                        + ('\n'.join('    ' + x for x in lc) if lc else '    none found') + '\n')
+                chk = ('--- Checks on the same project in other sessions (this session to 3 days after):\n'
+                       + ('\n'.join('    ' + x for x in lc) if lc else '    none found') + '\n')
+                block = hdr + timeline(r, max_chars - len(hdr) - len(chk)) + '\n' + chk
+                packet_chars += len(block); f.write(block)
     open(out + '/packets/sample-ids.txt', 'w').write('\n'.join(f"{r['tool']}:{r['id']}" for r in pick) + '\n')
     system_card(recs, out)
-    print(f'{len(pick)} sessions sampled into {(len(pick) + 7) // 8} packets in {out}/packets/, plus {out}/system.md')
+    n_batches = -(-len(pick) // batch_size)
+    sys_chars = os.path.getsize(out + '/system.md') if os.path.exists(out + '/system.md') else 0
+    rub = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'references', 'habits.md')
+    rub_chars = os.path.getsize(rub) if os.path.exists(rub) else 14000
+    est, mins = _estimate(len(pick), n_batches, packet_chars, sys_chars, rub_chars)
+    json.dump({'sessions': len(pick), 'batches': n_batches, 'batch_size': batch_size, 'packet_chars': packet_chars,
+               'est_tokens': est, 'est_minutes': mins, 'mode': mode, 'pool_size': len(pool)},
+              open(out + '/packets/plan.json', 'w'), indent=1)
+    print(f'{len(pick)} sessions packed into {n_batches} batches of up to {batch_size} in {out}/packets/, plus {out}/system.md')
+    print(_est_line(len(pick), n_batches, batch_size, est, mins))
+    if mode != 'ids' and len(pick) != 96 and len(pool) > 96:  # show the cheap preview too, so a person can pick it
+        n96 = 96; est96, mins96 = _estimate(n96, -(-n96 // batch_size), round(packet_chars * n96 / len(pick)), sys_chars, rub_chars)
+        print('  for a preview instead: ' + _est_line(n96, -(-n96 // batch_size), batch_size, est96, mins96) + '  (rerun with --sample 96)')
+    return {'coverage': 'all' if mode == 'all' else 'sample', 'pool_size': len(pool), 'sessions': len(pick)}
 
 def _read(path, cap):
     if SKIP_NAME.search(os.path.basename(path)) or not os.path.isfile(path): return ''
@@ -681,16 +741,23 @@ if __name__ == '__main__':
     ap.add_argument('--no-local', action='store_true', help='read only the exports you name, not this machine\'s agent logs')
     ap.add_argument('--ci', action='store_true', help='add GitHub Actions runs as checks (needs gh signed in; reads run history, never starts a run)')
     ap.add_argument('--ids', help='file of tool:id lines (packets/sample-ids.txt) to re-score the same sessions')
-    ap.add_argument('--sample', type=int, default=96, help='sessions to score (default 96; 48 quick, 192 deep)')
+    ap.add_argument('--sample', default='all', help='sessions to score: "all" (the default, every scoreable session) or a number; 48 quick, 96 preview, 192 deep')
+    ap.add_argument('--batch-size', type=int, default=24, help='sessions per scoring packet (default 24)')
+    ap.add_argument('--max-chars', type=int, default=6000, help='most characters kept per session in a packet (default 6000)')
     ap.add_argument('--delegate-tools', help='comma list of tools you only drive through other agents (e.g. devin), plus "cloud" if only your agents start cloud sessions; their sessions count as your system')
     a = ap.parse_args()
     if a.cmd != 'discover' and not a.out: sys.exit(f'{a.cmd} needs --out <work folder>, for example --out ~/agent-review')
     if a.cmd == 'discover': discover(a)
     elif a.cmd == 'extract': extract(a)
-    else:  # re-sample packets from an earlier extract, e.g. a deeper run
+    else:  # re-pack packets from an earlier extract, e.g. a preview after a full run
         if not os.path.exists(a.out + '/sessions.jsonl'): sys.exit('No sessions.jsonl in that folder. Run extract first.')
         recs = []
         for l in open(a.out + '/sessions.jsonl'):
             try: recs.append(json.loads(l))
             except ValueError: pass
-        packets(recs, a.out, a.sample, a.ids, a.ci)
+        info = packets(recs, a.out, a.sample, a.ids, a.ci, a.batch_size, a.max_chars)
+        mf = a.out + '/meta.json'
+        if os.path.exists(mf):
+            meta = json.load(open(mf))
+            meta['coverage'] = info['coverage']; meta['pool_size'] = info['pool_size']; meta['scored_sessions'] = info['sessions']
+            json.dump(meta, open(mf, 'w'), indent=1)
