@@ -419,7 +419,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         ('Sources', ', '.join(meta.get('tools', [])) or 'see meta.json'),
         ('Cloud work', f'{meta.get("cloud_in", 0):,} Claude Code web sessions pulled down and counted. '
                        + (f'Not on this machine, so not counted: {", ".join(meta["cloud_missing"])}. If you work there a lot, your agents did more than this report shows.' if meta.get('cloud_missing') else 'No other cloud tools found.')),
-        ('Scored', f'{agg["episodes"]} tasks from ' + (f'all {meta.get("scored_sessions", agg["sessions"]):,} scoreable sessions'
+        ('Scored', f'{agg["episodes"]:,} tasks from ' + (f'all {meta.get("scored_sessions", agg["sessions"]):,} scoreable sessions'
                  if meta.get('coverage') == 'all' else f'{meta.get("scored_sessions", agg["sessions"])} of {meta.get("pool_size", "?")} scoreable sessions, sampled')
                  + ', judged against 26 habits'),
         ('Credited to your system', f'{agg.get("via", {}).get("system", 0)} habit calls came from your standing rules, skills or memory, and {agg.get("via", {}).get("other-session", 0)} from checks you ran in other sessions on the same work'),
