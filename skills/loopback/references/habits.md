@@ -79,7 +79,7 @@ Indicators sit under their habit and must carry the same disposition. If an indi
 - **T26 Lasting Evals**: checks that get re-run over time against a baseline, so quality slips show up (regression suites, saved eval sets, recurring audits). Eligible: work that recurs or ships repeatedly. Indicators: eval-rerun-against-baseline, regression-caught-by-check
 
 ## Role notes
-Non-developers show the same habits in other evidence. T13: reads the source doc or brief before asking for a rewrite. T07: asks why a campaign underperformed before rewriting it. T23: checks a fact in another source or with another model. T25: gives a checklist or an example of good output. T19 is usually not eligible for them; one doc with two agents writing to it is the exception.
+Non-developers show the same habits in other evidence. T13: reads the source doc or brief before asking for a rewrite. T07: asks why a campaign underperformed before rewriting it. T23: checks a fact in another source or with another model. Acting on an unchecked factual answer (forwarding it, publishing it, deciding on it) makes T23 eligible, and no check is a miss, not n/a. T25: gives a checklist or an example of good output. T19 is usually not eligible for them; one doc with two agents writing to it is the exception.
 
 ## Output format
 One JSON object per line (JSONL), one line per episode, written to the output path you were given:
