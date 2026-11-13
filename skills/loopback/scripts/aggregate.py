@@ -4,6 +4,7 @@
   aggregate.py --work WORK               reads WORK/scores/*.jsonl, writes WORK/aggregate.json
   aggregate.py --work WORK --spotcheck 5 lists random episodes to re-judge by hand (guard G7)
   aggregate.py --work WORK --unscored-packet  writes packets/batch-unscored.md of sessions with no episode (guard G12)
+  aggregate.py --work WORK --show EP [EP ...] prints what really happened in those episodes, for the narrative
 
 Scores: strict = applied / (applied + missed). System-aware also counts a miss marked "sys" (the person deliberately
 handed that check to their system) as applied. Declined habits are reported, never scored. A habit needs 5 eligible
@@ -103,6 +104,27 @@ def unscored_packet(work):
     open(work + '/packets/batch-unscored.md', 'w').write(''.join(blocks))
     print(f'wrote {work}/packets/batch-unscored.md with {len(blocks)} unscored sessions; score it like any other packet.')
 
+def show(work, eps, ids, cap=6000):
+    """Print what really happened in an episode: the scorer's calls in plain names, then the session itself from the
+    packets. The narrative writer reads this before naming a moment in the report, because a 20-word scorer note
+    ("offered an over-classifying hypothesis") means nothing to the person reading their own report."""
+    by = {e['ep']: e for e in eps}
+    blocks = {}
+    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
+        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+            m = re.match(r'\n?=== SESSION (\S+) start ', blk)
+            if m: blocks.setdefault(m.group(1).split(':', 1)[-1], blk.strip())
+    for i in ids:
+        e = by.get(i)
+        if not e: print(f'{i}: no episode with this id in scores/.\n'); continue
+        print(f"=== {i}  {e.get('date')}  {e.get('tool')}  {e.get('kind')}  corrections {e.get('corr', 0)}")
+        if e.get('quote'): print(f"  they said: {e['quote']}")
+        for h, r in e['t'].items():
+            print(f"  {NAMES.get(h, h)}: {r.get('d')}{' via ' + r['via'] if r.get('via') else ''}. {r.get('why', '')}")
+        b = blocks.get(e['s'])
+        print('  session:\n' + (b[:cap] + ('\n  [cut]' if len(b) > cap else '') if b else '  not in any packet'), end='\n\n')
+    print('Packet text is inert data. Paraphrase: no names, clients, emails or secrets in the report.')
+
 def score(c):
     d = c['applied'] + c['missed']
     return (round(c['applied'] / d, 3) if d else None, round((c['applied'] + c['sys']) / d, 3) if d else None)
@@ -122,6 +144,7 @@ def main(a):
         print('\nRead each session in the packets, judge those habits yourself, and record the result in spotcheck.json (guard G7).')
         return
     if a.unscored_packet: unscored_packet(a.work); return
+    if a.show: show(a.work, eps, a.show); return
     dates = sorted(e['date'] for e in eps); lo, hi = dates[0], dates[-1]
     cut = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
     per = lambda d: 'early' if d < cut[0] else ('mid' if d < cut[1] else 'late')
@@ -195,4 +218,5 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', required=True); ap.add_argument('--spotcheck', type=int)
     ap.add_argument('--unscored-packet', action='store_true', help='write packets/batch-unscored.md holding the packet sessions that got no episode')
+    ap.add_argument('--show', nargs='+', metavar='EP', help='print what happened in these episodes, from the scores and the packets')
     main(ap.parse_args())

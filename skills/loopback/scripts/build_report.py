@@ -15,6 +15,8 @@ INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
 MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
 SANS = 'font-family="Outfit, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif"'
 E = html.escape
+# Words that grade the person instead of showing them. A first tester read a page of these as flattery and trusted it less.
+PRAISE = re.compile(r"\b(near[- ]perfect|perfect(ly)?|flawless(ly)?|impressive(ly)?|amazing|remarkabl[ey]|excellent|outstanding|incredibl[ey]|exceptional(ly)?|stellar|brilliant(ly)?|superb|masterful|world[- ]class|best[- ]in[- ]class|elite)\b", re.I)
 
 def J(work, name, need=True):
     p = os.path.join(work, name)
@@ -60,17 +62,39 @@ def guards(work, proof, agg, narr, spot, draft):
             try: eps.add(json.loads(l)['ep'])
             except (ValueError, KeyError): pass
     nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {})
-    texts = [narr.get('headline', ''), narr.get('story', '')] + [x for r in narr.get('recs', []) for x in (r.get('title', ''), r.get('why', ''), r.get('try', ''))]
-    texts += [x for h in narr.get('highlights', []) for x in (h.get('title', ''), h.get('text', ''))]
+    ex = narr.get('headline_example') or {}
+    texts = [narr.get('headline', ''), narr.get('story', ''), ex.get('text', '')] + [x for r in narr.get('recs', []) for x in (r.get('title', ''), r.get('why', ''), r.get('try', ''))]
+    texts += [x for h in narr.get('highlights', []) + narr.get('strengths', []) for x in (h.get('title', ''), h.get('text', ''))]
     for t in texts:
         if '—' in t: errs.append(f'Em-dash in narrative text: "{t[:60]}". Use a comma or a full stop.')
+        p = PRAISE.search(t)
+        if p: errs.append(f'"{p.group(0)}" in "{t[:60]}" grades the person instead of showing them. Replace it with what happened (report.md, Voice).')
         b = numbers_ok(t, nums)
         if b: errs.append(f'Number(s) {", ".join(b)} in "{t[:70]}" are not in proof.json or aggregate.json (guard G10). Use the real figure or drop it.')
     hab = {h['id'] for g in agg['groups'] for h in g['habits']}
+    def cited(where, ev, need):
+        if need and not ev: errs.append(f'{where} cites no episode. Every specific claim needs one: find it with aggregate.py --show.')
+        for e in ev or []:
+            if e not in eps: errs.append(f'{where} cites episode {e}, which no score file contains.')
+    if not ex.get('text'): errs.append('narrative.json needs headline_example: one real task from their sessions that shows the headline at work (report.md).')
+    cited('headline_example', ex.get('evidence'), True)
+    strong = {h['id'] for g in agg['groups'] for h in g['habits'] if h['enough'] and (h['strict'] or 0) >= 0.7}
+    if agg.get('strengths') and not narr.get('strengths'):
+        errs.append('narrative.json needs 1 to 3 strengths, each a moment from their own work (report.md). The scorer notes are not shown any more.')
+    seen = {}
+    for x in narr.get('strengths', []):
+        t = x.get('title', '')[:40]
+        if x.get('habit') not in strong: errs.append(f'Strength "{t}" names habit {x.get("habit")}, which has no strong score with enough cases.')
+        cited(f'Strength "{t}"', x.get('evidence'), True)
+    for x in narr.get('strengths', []) + narr.get('highlights', []):
+        # A card repeats another when it names the same habit or opens with the same three words.
+        keys = {x.get('habit'), ' '.join(re.findall(r'[a-z]+', x.get('title', '').lower())[:3])} - {None, ''}
+        hit = next((seen[k] for k in keys if k in seen), None)
+        if hit: errs.append(f'"{x.get("title", "")[:40]}" repeats "{hit}". One card per point.')
+        for k in keys: seen.setdefault(k, x.get('title', '')[:40])
     for r in narr.get('recs', []):
         if r.get('habit') not in hab: errs.append(f'Recommendation "{r.get("title", "")[:40]}" names unknown habit {r.get("habit")}.')
-        for e in r.get('evidence', []):
-            if e not in eps: errs.append(f'Recommendation "{r.get("title", "")[:40]}" cites episode {e}, which no score file contains.')
+        cited(f'Recommendation "{r.get("title", "")[:40]}"', r.get('evidence'), True)
     if not 3 <= len(narr.get('recs', [])) <= 5: errs.append('narrative.json needs 3 to 5 recommendations.')
     if errs and not draft:
         sys.exit('Report not built. Fix these first (or add --draft for a marked draft):\n- ' + '\n- '.join(errs))
@@ -121,6 +145,17 @@ def now(g):
     """Where the person is now: the last third of the window when it has enough chances, else the whole window."""
     return g['late'] if g.get('late') is not None and (g.get('late_n') or 0) >= 10 else g['strict']
 
+def since(agg):
+    """Plain words for the window the flow numbers cover, instead of "the last third of your window"."""
+    lp = agg.get('periods', {}).get('late') or ['', '']
+    return f'since {mname(lp[0][:7])}' if agg.get('flow_late') and lp[0] else 'across your year'
+
+def loop_note(lb):
+    n = round(lb * 10)  # "0 in 10" read as a bug to the first tester; say what it means instead
+    return 'Fewer than 1 in 10 tasks needed a correction from you' if n == 0 else f'{n} in 10 tasks needed a correction from you'
+
+CHECK_NOTE = 'Checked by someone other than the agent that built it'
+
 def flow(agg):
     G = agg['groups']; F = agg.get('flow_late') or agg['flow']
     scored = [g for g in G if now(g) is not None]
@@ -129,7 +164,7 @@ def flow(agg):
     W, H = 880, 690; bw, bh = 236, 150
     pos = [(40, 110), (322, 110), (604, 110), (604, 410), (322, 410), (40, 410)]  # across, down, back
     o = [f'<text x="40" y="44" font-size="28" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
-         f'<text x="40" y="74" font-size="16" {SANS} fill="{INK}">Every task passes these six stations. The fill and notes show the last third of your window.</text>']
+         f'<text x="40" y="74" font-size="16" {SANS} fill="{INK}">Six steps every task moves through. Each number: how often you did it when it mattered, {since(agg)}.</text>']
     arrows = [((276, 185), (322, 185)), ((558, 185), (604, 185)), ((722, 260), (722, 410)), ((604, 485), (558, 485)), ((322, 485), (276, 485))]
     o.append('<g filter="url(#rough)">')
     for (x1, y1), (x2, y2) in arrows:
@@ -154,7 +189,7 @@ def flow(agg):
     lb = F.get('looped_back')
     if lb:  # corrections loop from Steering back to Intent, through the gap between the rows
         o.append(f'<g filter="url(#rough)"><path d="M 440 410 C 440 352, 400 335, 330 335 L 200 335 C 160 335, 158 300, 158 264" fill="none" stroke="{INK}" stroke-width="1.8" stroke-dasharray="4 6" marker-end="url(#arrow)"/></g>')
-        o.append(f'<text x="210" y="325" font-size="15" font-weight="600" {SANS} fill="{INK}">{round(lb * 10)} in 10 tasks looped back for a correction</text>')
+        o.append(f'<text x="210" y="325" font-size="15" font-weight="600" {SANS} fill="{INK}">{loop_note(lb)}</text>')
     orch = F.get('orchestrated') or 0
     if orch >= 0.05:
         n = max(2, min(6, round(orch * 10)))
@@ -165,9 +200,9 @@ def flow(agg):
     ic = F.get('independent_check')
     if ic is not None:
         o.append(f'<g filter="url(#rough)"><circle cx="70" cy="612" r="20" fill="none" stroke="{INK}" stroke-width="2" stroke-dasharray="3 3"/><path d="M61 613 l6 7 l13 -15" fill="none" stroke="{INK}" stroke-width="3" stroke-linecap="round"/></g>')
-        o.append(f'<text x="100" y="618" font-size="15" {SANS} fill="{INK}">Checked by someone other than the builder: {pct(ic)} of the time</text>')
-    cap = 'Fill: how often the habits showed up. The dark tick: the score once your own system gets credit for checks you handed to it.'
-    alt = 'Flow of six stations: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G)
+        o.append(f'<text x="100" y="618" font-size="15" {SANS} fill="{INK}">{CHECK_NOTE}: {pct(ic)} of the time</text>')
+    cap = 'The dark tick on a bar: the score once your own setup gets credit for checks you deliberately handed to it.'
+    alt = 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G)
     return fig(''.join(o), f'0 0 {W} {H}', cap, alt)
 
 def flow_mobile(agg):
@@ -177,7 +212,7 @@ def flow_mobile(agg):
     worst = min(scored, key=lambda g: now(g))['id'] if len(scored) > 1 else None
     W, bh, gap, top = 400, 112, 34, 76
     o = [f'<text x="20" y="34" font-size="26" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
-         f'<text x="20" y="58" font-size="15" {SANS} fill="{INK}">Fill: how often the habits showed up</text>']
+         f'<text x="20" y="58" font-size="15" {SANS} fill="{INK}">How often you did each step, {since(agg)}</text>']
     for i, g in enumerate(G):
         x, y = 20, top + i * (bh + gap); s = now(g)
         dash = ' stroke-dasharray="7 6"' if g['id'] == worst else ''
@@ -193,12 +228,12 @@ def flow_mobile(agg):
         if i < len(G) - 1: o.append(f'<line x1="200" y1="{y + bh + 4}" x2="200" y2="{y + bh + gap - 6}" stroke="{INK}" stroke-width="2" marker-end="url(#arrow)" filter="url(#rough)"/>')
         if g['id'] == worst: o.append(f'<text x="{x + 340}" y="{y - 8}" text-anchor="end" font-size="15" font-weight="700" {SANS} fill="{INK}">grow here</text>')
     y = top + len(G) * (bh + gap) + 6; notes = []
-    if F.get('looped_back'): notes.append(f'{round(F["looped_back"] * 10)} in 10 tasks looped back for a correction')
+    if F.get('looped_back'): notes.append(loop_note(F['looped_back']))
     if (F.get('orchestrated') or 0) >= 0.05: notes.append(f'{pct(F["orchestrated"])} of tasks handed work to other agents')
-    if F.get('independent_check') is not None: notes.append(f'Checked by someone other than the builder: {pct(F["independent_check"])}')
+    if F.get('independent_check') is not None: notes.append(f'{CHECK_NOTE}: {pct(F["independent_check"])}')
     for j, n in enumerate(notes): o.append(f'<text x="20" y="{y + j * 26}" font-size="16" font-weight="600" {SANS} fill="{INK}">{E(n)}</text>')
     H = y + len(notes) * 26 + 10
-    return svg(''.join(o), f'0 0 {W} {H}', 'Flow of six stations: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G))
+    return svg(''.join(o), f'0 0 {W} {H}', 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G))
 
 # ---------- monthly bar plate (same look as the essay plates) --------------------------------------------------
 MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -294,8 +329,8 @@ def proof_section(proof, role):
         rv = [(mo, v) for mo, v in vals.items() if mo not in thin] or list(vals.items())
         weak = (max if m['better'] == 'down' else min)(rv, key=lambda t: t[1]) if m['better'] else None
         first, lastv = rv[0], rv[-1]
-        cap = f'{mname(first[0])}: {num(first[1])}{m["unit"]}. {mname(lastv[0])}: {num(lastv[1])}{m["unit"]}.'
-        if weak: cap += f' Weakest month: {mname(weak[0])} ({num(weak[1])}{m["unit"]}).'
+        cap = f'From {num(first[1])}{m["unit"]} in {mname(first[0])} to {num(lastv[1])}{m["unit"]} in {mname(lastv[0])}.'
+        if weak and weak[0] not in (first[0], lastv[0]): cap += f' Worst month: {mname(weak[0])}, at {num(weak[1])}{m["unit"]}.'
         if m['handcheck'] == 'adjusted': cap += ' Shows an estimate from a hand-read sample, not the raw phrase count, so small month-to-month changes are noise.'
         if m['handcheck'] == 'passed': cap += ' Hand-checked.'
         if m.get('padding_pct'): cap += ' Reports, logs and version bumps left out.'
@@ -338,6 +373,7 @@ figcaption{font-size:15px;margin-top:8px;text-align:center}
 .now{display:flex;justify-content:space-between;align-items:center;background:var(--tape);border-radius:10px;padding:6px 12px;margin:0 0 12px;font-weight:600;font-size:15px}.now b{font:700 22px "JetBrains Mono",monospace}
 .vols{display:flex;flex-wrap:wrap;gap:12px;margin:18px 0}.vol{border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-size:15px}.vol b{font-family:"JetBrains Mono",monospace;margin-right:8px}
 .strength{background:#fff;border:1.8px solid var(--ink);border-radius:16px;padding:18px 20px;margin:0 0 14px}
+.example{font-size:19px;line-height:1.5;border:1.6px dashed var(--ink);border-radius:14px;padding:14px 18px;margin:-8px 0 28px;background:#fff}
 .quote{font-size:16px;border:1.4px dashed var(--ink);border-radius:12px;padding:8px 12px;margin:8px 0 0}
 .rec{background:#fff;border:2px solid var(--ink);border-radius:18px;padding:20px 22px;margin:0 0 16px;display:grid;grid-template-columns:44px 1fr;gap:14px}
 .rec .num{width:40px;height:40px;border-radius:50%;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font:700 18px "JetBrains Mono",monospace}
@@ -371,12 +407,12 @@ def scorecard(agg, proof=None):
         lt, ln = g.get('late'), g.get('late_n') or 0
         if lt is not None and ln >= 10 and g['strict'] is not None:  # where they are now leads; the year average is context
             lp = agg.get('periods', {}).get('late') or ['', '']
-            when = f'{mname(lp[0][:7])} to {mname(lp[1][:7])}' if lp[0] else 'the last third of your year'
+            when = f'{mname(lp[0][:7])} to {mname(lp[1][:7])}' if lp[0] else 'your most recent months'
             head = f'<div class="big">{pct(lt)}</div><p class="sys">{E(when)}, {ln} chances judged</p><div class="avg"><span>Year average</span><b>{pct(g["strict"])}</b></div>'
         else:
             head = f'<div class="big">{pct(g["strict"])}</div><p class="sys">across the year</p>'
         out.append(f'<div class="card"><h3>{E(g["name"])}</h3><p class="thin">{E(g["tagline"])}</p>{head}{rows}</div>')
-    return '<div class="cards">' + ''.join(out) + '</div><p class="thin">Big number: the last third of your window. Bars and ↑ ↓: each habit across the whole window, with an arrow when it moved more than 10 points from the first third to the last.</p>'
+    return '<div class="cards">' + ''.join(out) + '</div><p class="thin">Big number: your most recent months. Bars: each habit across the whole year, with ↑ or ↓ when it moved more than 10 points between your first months and your latest.</p>'
 
 SITE = 'https://alexgreenshpun.com'
 SOCIALS = [('LinkedIn', 'https://linkedin.com/in/alexgreensh', '<rect x="2" y="2" width="20" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10v7M7 7v.01M11 17v-7M11 13a3 3 0 0 1 6 0v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'),
@@ -405,8 +441,8 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         pmap = (f'<figure class="plate"><div class="dsk">{svg(pm[0], pm[1], "Parallel map")}</div><div class="mob">{svg(pmp[0], pmp[1], "Parallel map")}</div>'
                 f'<figcaption>{E(cap)}</figcaption></figure>')
     quality = [p for k, p in plates if k == 'quality']; other = [p for k, p in plates if k != 'quality']
-    st = ''.join(f'<div class="strength"><h3>{E(x["name"])} <span class="tag">{pct(x["strict"])}</span></h3>'
-                 + ''.join(f'<p class="quote">{E(e["why"] or e["quote"])}</p>' for e in x['examples'][:2]) + '</div>' for x in agg['strengths'])
+    # Each strength is a moment the writer read in the session itself, never the scorer's private 20-word note.
+    st = ''.join(f'<div class="strength"><h3>{E(x["title"])}</h3><p>{E(x["text"])}</p></div>' for x in narr.get('strengths', []))
     hi = ''.join(f'<div class="strength"><h3>{E(h["title"])}</h3><p>{E(h["text"])}</p></div>' for h in narr.get('highlights', []))
     recs = ''
     for i, r in enumerate(narr.get('recs', []), 1):
@@ -440,6 +476,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 <p class="dek">{E(narr.get('story', ''))}</p>
 <p class="meta">{proof['window'][0]} to {proof['window'][1]} · {agg['episodes']} tasks scored · {', '.join(E(t) for t in meta.get('tools', []))}</p>
 <p class="headline">{hl}</p>
+{f'<p class="example"><b>For example:</b> {E(narr["headline_example"]["text"])}</p>' if (narr.get('headline_example') or {}).get('text') else ''}
 {flow_svg}
 <h2>Your six groups of habits</h2>
 <p>Each group is scored only on tasks where its habits had a real chance to show up. Short tasks that went fine are not counted against you.</p>

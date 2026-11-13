@@ -46,4 +46,4 @@ Intent · Context · Discovery · Orchestration · Steering · Verification
 - **T26 Evals that last.** Save the checks you run often and re-run them on every change, so a slip shows up. Pro: an eval skill (eval-genius, if installed) can set this up.
 
 ## Writing the recommendation
-Fields in `narrative.json` `recs`: `habit` (id), `title` (the move, as an action), `why` (what you saw in their work, one or two sentences, numbers only from the data files), `try` (one concrete step for next week), `evidence` (1 to 3 episode ids from the scores), `level` (`new` or `pro`). Kind and direct; name the cost of the habit, never scold.
+Fields in `narrative.json` `recs`: `habit` (id), `title` (the move, as an action), `why` (open with the task where the gap showed, read through `aggregate.py --show`, then the pattern it belongs to; one or two sentences, numbers only from the data files), `try` (one concrete step for next week), `evidence` (1 to 3 episode ids from the scores), `level` (`new` or `pro`). Kind and direct; name the cost of the habit, never scold.
