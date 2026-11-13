@@ -50,16 +50,32 @@ def numbers_ok(text, nums):
         if not any(abs(v - n) <= max(1, 0.02 * abs(n)) for n in nums): bad.append(m.group(1))
     return bad
 
+def norm(t):
+    t = t.lower().replace('\u2019', "'").replace('\u2018', "'")
+    return ' '.join(re.sub(r"[^a-z0-9' ]+", ' ', t).split())
+
+def person_words(work, sessions):
+    """Everything the person typed in these sessions, from the packets, normalised for quote matching."""
+    out = []
+    for f in glob.glob(work + '/packets/batch-*.md'):
+        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+            m = re.match(r'\n?=== SESSION (\S+) start ', blk)
+            if m and m.group(1).split(':', 1)[-1] in sessions:
+                out += re.findall(r'\] PERSON: (.*?)(?=\n\[\d\d-\d\d|\n    agent:|\n--- |\Z)', blk, re.S)  # messages can span lines
+    return norm(' '.join(out))
+
+QUOTE = re.compile(r'["\u201c]([^"\u201d]{12,})["\u201d]')
+
 def guards(work, proof, agg, narr, spot, draft):
     errs = []
     for k, m in proof['metrics'].items():
         if m['label_based'] and m['handcheck'] == 'missing':
             errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {work}/handcheck/, set "ok" on each line, run proof.py --apply-handcheck.')
     if not spot: errs.append(f'No judge spot-check. Run aggregate.py --spotcheck 5, re-judge, write {work}/spotcheck.json.')
-    eps = set()
+    eps = {}  # episode id -> session id
     for f in glob.glob(work + '/scores/*.jsonl'):
         for l in open(f):
-            try: eps.add(json.loads(l)['ep'])
+            try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
             except (ValueError, KeyError): pass
     nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {})
     ex = narr.get('headline_example') or {}
@@ -95,6 +111,22 @@ def guards(work, proof, agg, narr, spot, draft):
     for r in narr.get('recs', []):
         if r.get('habit') not in hab: errs.append(f'Recommendation "{r.get("title", "")[:40]}" names unknown habit {r.get("habit")}.')
         cited(f'Recommendation "{r.get("title", "")[:40]}"', r.get('evidence'), True)
+    # The moment a card describes is its first cited episode; one task never carries two cards. Words in quotation
+    # marks are the person's own: they must appear in what the person typed in the cited sessions, so an example
+    # can't put words in their mouth or stitch two events into one.
+    cards = [('headline_example', ex.get('text', ''), ex.get('evidence') or [])]
+    cards += [(f'Strength "{x.get("title", "")[:40]}"', x.get('text', ''), x.get('evidence') or []) for x in narr.get('strengths', [])]
+    cards += [(f'Recommendation "{r.get("title", "")[:40]}"', r.get('why', ''), r.get('evidence') or []) for r in narr.get('recs', [])]
+    first = {}
+    for where, text, ev in cards:
+        if ev and ev[0] in first: errs.append(f'{where} opens on the same task as {first[ev[0]]}. Pick a different moment.')
+        if ev: first.setdefault(ev[0], where)
+        heard = None
+        for q in QUOTE.findall(text):
+            if heard is None: heard = person_words(work, {eps.get(e) for e in ev if e in eps})
+            for part in re.split(r'\.\.\.|\u2026', q):
+                if len(norm(part).split()) >= 3 and norm(part) not in heard:
+                    errs.append(f'{where} quotes "{part.strip()[:50]}", which is not in what the person typed in its cited sessions. Quote them exactly or drop the quote marks.')
     if not 3 <= len(narr.get('recs', [])) <= 5: errs.append('narrative.json needs 3 to 5 recommendations.')
     if errs and not draft:
         sys.exit('Report not built. Fix these first (or add --draft for a marked draft):\n- ' + '\n- '.join(errs))

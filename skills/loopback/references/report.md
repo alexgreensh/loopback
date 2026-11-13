@@ -21,12 +21,21 @@ The reader is the person whose year this is. They know their own work better tha
 ## Find the moments first
 Before writing a word, pick the episodes you will cite and read them: `python3 scripts/aggregate.py --work WORK --show EP [EP ...]` prints the scorer's calls in plain names and the session itself. `aggregate.json` lists candidate episodes under each strength and growth area. The scorer's `why` notes are shorthand for you, never copy for the page: "Offered an over-classifying hypothesis to test" meant nothing to the person it described.
 
-A good moment has three parts: **the task** in their words (the pricing-page rewrite, the Postgres migration, the client onboarding emails), **what they did** (asked for the log before any fix), and **what it changed** (the agent found a wrong column type instead of patching the symptom). Paraphrase anything private: "a client's onboarding emails", never the client's name.
+A good moment has three parts: **the task** in plain words (the dashboard's new button, a client's blog-writing system, the morning brief), **what the person did**, ideally in their own words, and **what it changed**, taken from the session. A reader recognises their own sentence faster than any summary of it.
+
+Rules for every moment (a first draft broke each of these):
+- **Every clause is in the session.** After writing, rerun `--show` on each cited episode and check the text clause by clause. Never join two events into cause and effect unless the session shows the link. One draft said a check "reran the tests and caught a client's name"; the name was caught earlier, by a different step.
+- **Quotation marks mean their exact words.** Copy from their messages in the session, trim with "...", never reword inside quotes. The build checks this. The scorer's `quote` field is a paraphrase, so don't quote it.
+- **The action is theirs**, or their rule's. "Your orchestrator read the diff" describes the agent; "you told it to test the skill on real blogs before shipping" describes them.
+- **The payoff is in the session, too.** End on what happened (three problems caught, the plan changed), not on commentary ("that one question decides more than any edit could").
+- **A change over time needs a before and an after.** One good moment shows a habit exists; growth needs an early task where it was missing and a late one where it held.
+- **One task per card.** `evidence[0]` is the task the text describes, and no two cards open on the same one (the build checks).
+- **Plain words for what it was.** "The dashboard's new Enrich button", not "the enrichment endpoint". Paraphrase anything private: "a client's blog-writing system", never the client's name, and leave names out of quotes.
 
 ## The headline and its example
 Find the one thing a reader would remember: the habit that moved most from their first months to their latest, or the strongest proof number. Say it plainly and say what it means, not only the percentage. "Only 1 in 12 finished jobs got a check from anyone but the agent that built it" lands; "the independent final check fell to 8% of the work that needed one" makes them reread.
 
-Then `headline_example`: the task where that headline showed. "In the September billing fix, the same agent wrote the patch, ran its own tests and reported done, and the bug came back two days later." A headline that could fit anyone failed; an example makes that impossible.
+Then `headline_example`: the task where that headline showed. When the headline is a change, show both ends: "In March, the export button shipped on the agent's word and you found it broken yourself. By September you told it "run the export on last month's data before you say done", and it caught a wrong date column." A headline that could fit anyone failed; an example makes that impossible.
 
 ## Strengths: one moment each, no scores
 1 to 3 cards from the habits `aggregate.json` lists as strengths. The title says what they do, in their terms ("You make the agent prove the cause before it fixes anything"), never the habit's catalogue name. The text is one moment plus why it mattered. No percentage: the scorecard already shows numbers, and "100%" on a card reads as a gold star.
