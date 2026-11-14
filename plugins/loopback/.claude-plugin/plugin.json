@@ -1,0 +1,15 @@
+{
+  "name": "loopback",
+  "displayName": "loopback",
+  "description": "A private, honest year-in-review of how you work with AI agents: 26 habits, proof from your own history, and next moves.",
+  "version": "0.4.0",
+  "author": { "name": "Alex Greenshpun", "url": "https://linkedin.com/in/alexgreensh" },
+  "homepage": "https://github.com/alexgreensh/loopback",
+  "repository": "https://github.com/alexgreensh/loopback",
+  "documentationUrl": "https://github.com/alexgreensh/loopback#readme",
+  "supportUrl": "https://github.com/alexgreensh/loopback/issues",
+  "privacyPolicyUrl": "https://github.com/alexgreensh/loopback/blob/main/PRIVACY.md",
+  "termsOfServiceUrl": "https://github.com/alexgreensh/loopback/blob/main/LICENSE",
+  "license": "Apache-2.0",
+  "keywords": ["year-in-review", "agents", "habits", "self-assessment", "claude-code", "codex", "report"]
+}

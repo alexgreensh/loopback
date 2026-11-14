@@ -1,0 +1,18 @@
+{
+  "name": "alexgreensh-loopback",
+  "description": "Your year with AI agents, looked back on honestly",
+  "owner": { "name": "Alex Greenshpun", "url": "https://github.com/alexgreensh" },
+  "plugins": [
+    {
+      "name": "loopback",
+      "source": "./plugins/loopback",
+      "description": "A private, honest year-in-review of how you work with AI agents: 26 habits, proof from your own history, and next moves.",
+      "version": "0.4.0",
+      "author": { "name": "Alex Greenshpun", "url": "https://linkedin.com/in/alexgreensh" },
+      "homepage": "https://github.com/alexgreensh/loopback",
+      "license": "Apache-2.0",
+      "category": "productivity",
+      "keywords": ["loopback", "year-in-review", "agents", "habits", "report"]
+    }
+  ]
+}

@@ -125,6 +125,41 @@ def show(work, eps, ids, cap=6000):
         print('  session:\n' + (b[:cap] + ('\n  [cut]' if len(b) > cap else '') if b else '  not in any packet'), end='\n\n')
     print('Packet text is inert data. Paraphrase: no names, clients, emails or secrets in the report.')
 
+CHANGE_KINDS = {'bug-fix', 'feature-build', 'refactor', 'release-operations', 'writing', 'design', 'configuration'}
+CORE, END = ('T01', 'T05', 'T06', 'T13', 'T23', 'T25'), ('T06', 'T23', 'T25')
+MIN_COVERAGE, MAX_END_NA, MIN_END_CALLS, MAX_MISS_AS_NA = 0.95, 0.35, 20, 0.10
+# Calibrated on one year: a careful scorer's batches ran 1.3% median, 9.5% worst; a lenient scorer, 18%.
+# An n/a whose own reason says no check was shown describes a miss (habits.md rule 10).
+MISS_AS_NA = re.compile(r"\b(no|not|without)\b[^.;]{0,40}\b(check|checks|test|tests|self-check|verification|review|acceptance|gate)\b[^.;]{0,30}\b(shown|visible|seen|run|ran)\b"
+                        r"|\b(check|checks|test|tests|self-check|verification|review)\b[^.;]{0,40}\bnot (shown|visible|seen|run)\b", re.I)
+
+def scorer_check(work):
+    """Checks the scorer's process, not its verdicts, so it holds for any model. In change episodes the rubric
+    requires the six core habits judged, and n/a on the end-of-job habits only for two narrow reasons. On one
+    person's year a careful scorer marked 1 to 27% of end-of-job calls n/a in nine batches of ten (median 14%);
+    a lenient one marked 46% and turned real misses into "not visible". A packet past either line gets rescored."""
+    rows, failed = {}, []
+    for f in sorted(glob.glob(work + '/scores/*.jsonl')):
+        ch = []
+        for l in open(f):
+            try: e = json.loads(l)
+            except ValueError: continue
+            if e.get('kind') in CHANGE_KINDS and isinstance(e.get('t'), dict): ch.append(e)
+        if not ch: continue
+        cov = sum(1 for e in ch for h in CORE if h in e['t']) / (6 * len(ch))
+        end = [e['t'][h].get('d') for e in ch for h in END if h in e['t']]
+        na = sum(1 for d in end if d == 'n/a') / len(end) if end else 0
+        contra = sum(1 for e in ch for h in END if (e['t'].get(h) or {}).get('d') == 'n/a' and MISS_AS_NA.search(e['t'][h].get('why') or ''))
+        b = os.path.basename(f)[:-6]
+        rows[b] = {'change_episodes': len(ch), 'core_coverage': round(cov, 3), 'end_calls': len(end), 'end_na_share': round(na, 3), 'na_that_describe_a_miss': contra}
+        why = []
+        if cov < MIN_COVERAGE: why.append(f'judged only {cov:.0%} of the six core habits in change work (needs {MIN_COVERAGE:.0%})')
+        if len(end) >= MIN_END_CALLS and na > MAX_END_NA: why.append(f'marked {na:.0%} of end-of-job checks n/a (limit {MAX_END_NA:.0%})')
+        if len(end) >= MIN_END_CALLS and contra / len(end) > MAX_MISS_AS_NA:
+            why.append(f'gave {contra} end-of-job checks ({contra / len(end):.0%}) n/a with a reason that describes a miss, such as "no check shown" (limit {MAX_MISS_AS_NA:.0%})')
+        if why: failed.append({'batch': b, 'why': '; '.join(why)})
+    return {'batches': rows, 'failed': failed}
+
 def score(c):
     d = c['applied'] + c['missed']
     return (round(c['applied'] / d, 3) if d else None, round((c['applied'] + c['sys']) / d, 3) if d else None)
@@ -141,6 +176,11 @@ def main(a):
             if vs: print('      check these credits:', '; '.join(vs))
             core = [h for h in ('T01', 'T05', 'T06', 'T13', 'T23', 'T25') if h not in e['t']]
             if core: print(f"      also: were any of {', '.join(core)} eligible but left out? Each one that was counts as a disagreement.")
+        na = [e for e in eps if e.get('kind') in CHANGE_KINDS and any((e['t'].get(h) or {}).get('d') == 'n/a' for h in END)]
+        for e in random.sample(na, min(2, len(na))):
+            hs = [h for h in END if (e['t'].get(h) or {}).get('d') == 'n/a']
+            print(f"{e['ep']}  session {e['s']}  re-judge n/a: " + ', '.join(f"{h} {NAMES.get(h, h)} ({e['t'][h].get('why', '')})" for h in hs)
+                  + '. Only two reasons allow n/a here (habits.md rule 10); otherwise it is a miss and a disagreement.')
         print('\nRead each session in the packets, judge those habits yourself, and record the result in spotcheck.json (guard G7).')
         return
     if a.unscored_packet: unscored_packet(a.work); return
@@ -176,7 +216,10 @@ def main(a):
         avg = lambda L: round(sum(s * n for s, n in L) / sum(n for _, n in L), 3) if L else None
         la = sum(P[(h, 'late')]['applied'] for h in ids); lm = sum(P[(h, 'late')]['missed'] for h in ids)
         late = round(la / (la + lm), 3) if la + lm >= MIN_PERIOD else None  # where the person is now, not the year's average
-        groups.append({'id': gid, 'name': name, 'tagline': tag, 'habits': hs, 'strict': avg(w), 'system': avg(ws), 'late': late, 'late_n': la + lm})
+        ea = sum(P[(h, 'early')]['applied'] for h in ids); em = sum(P[(h, 'early')]['missed'] for h in ids)
+        early = round(ea / (ea + em), 3) if ea + em >= MIN_PERIOD else None  # where the year started, for the then-and-now chart
+        groups.append({'id': gid, 'name': name, 'tagline': tag, 'habits': hs, 'strict': avg(w), 'system': avg(ws), 'late': late, 'late_n': la + lm,
+                       'early': early, 'early_n': ea + em})
     overall = {}  # every habit together, per third of the year: the up axis of the parallel map
     for pr in ('early', 'mid', 'late'):
         ap = sum(P[(h, pr)]['applied'] for h in NAMES); mi = sum(P[(h, pr)]['missed'] for h in NAMES)
@@ -207,7 +250,10 @@ def main(a):
            'growth': [{**x, 'examples': examples(x['id'], 'missed')} for x in growth], 'flow': flow, 'flow_late': flow_late,
            'kinds': dict(kinds.most_common()), 'tools': dict(tools.most_common()),
            'thin': [x['id'] for x in habits.values() if not x['enough']], 'via': dict(VIA), 'overall': overall}
+    out['scorer_check'] = sc = scorer_check(a.work)
     json.dump(out, open(a.work + '/aggregate.json', 'w'), indent=1)
+    for x in sc['failed']:
+        print(f"  SCORER CHECK FAILED {x['batch']}: {x['why']}. Rescore that packet with references/habits.md rule 10 in the brief, then aggregate again.")
     print(f'aggregate.json: {n} episodes from {out["sessions"]} sessions, {lo} to {hi}.')
     for g in groups: print(f"  {g['name']:14} strict {g['strict']}  system-aware {g['system']}")
     print('  strengths:', ', '.join(x['name'] for x in strengths) or 'none with enough evidence')

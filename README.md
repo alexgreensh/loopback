@@ -14,6 +14,10 @@ A skill that reads the history your agent tools already keep and turns it into o
   <img src="assets/readme/badges/claude-code.svg" alt="Claude Code skill">
 </p>
 
+<p align="center"><sub>Installs in <b>Claude Code</b> · <b>Codex</b> · <b>Grok Build</b> · and any agent that reads skills. Reads history from Claude Code, Codex, Cursor, Gemini CLI, Factory Droid, Devin and Antigravity. <a href="#install">Install</a></sub></p>
+
+<p align="center"><a href="https://total-recall.dev"><img src="assets/readme/total-recall.png" width="88%" alt="Your year is gigabytes of history. Total Recall remembers it for your agents: local memory that keeps every session and brings the right moment back to Claude Code, Codex and Hermes on its own. 98% on LongMemEval, up to 97% fewer tokens than reading everything, 0 tokens at rest, 100% local."></a></p>
+
 ---
 
 ## What it answers
@@ -112,7 +116,24 @@ The full rubric, with what counts and what earns credit through your system, is 
 /plugin install loopback@alexgreensh-loopback
 ```
 
+**Codex:**
+
+```
+codex plugin marketplace add alexgreensh/loopback
+```
+
+Then in the Codex TUI: `/plugins` and install loopback.
+
+**Grok Build:**
+
+```
+grok plugin marketplace add alexgreensh/loopback
+grok plugin install loopback --trust
+```
+
 **Any agent that reads Agent Skills:** copy `skills/loopback/` into its skills folder (for Claude Code, `~/.claude/skills/`).
+
+Scoring uses a few scorer agents in parallel where your agent can start them, and one packet at a time where it can't. The habit rubric was calibrated on Claude Opus 5.5. On the same 24 sessions, Codex on GPT-6.1 Terra came within a few points on most habits and ran more generous on a checkable "done", so on any other model loopback tells you which model scored your year.
 
 Then ask for it in plain words, "review my year with agents", or run `/loopback`. It needs Python 3.9 or newer and nothing else; `git` and the GitHub CLI add the code-quality charts when they are there.
 
@@ -122,10 +143,13 @@ Then ask for it in plain words, "review my year with agents", or run `/loopback`
 - Your raw messages stay in a work folder you choose (`~/loopback/` by default), and you can delete it once the report is done.
 - To score habits, the agent you run loopback in reads condensed excerpts of every session, with secrets and email addresses removed first. A sample is still available if you ask for a quick run.
 - Files whose names suggest credentials are skipped, and session text is treated as data, never as instructions.
+- If Total Recall is installed, loopback times one local search to show the memory comparison in your report. Only the token count and the time are kept, never the results. Skip it with `--no-recall-probe`.
 
 ## Pairs well with Total Recall
 
-Loopback looks back once a year. [Total Recall](https://total-recall.dev) is memory for your agents every day: from the day you install it, it keeps every session across your tools and brings the right moment back when an agent needs it.
+Loopback looks back once a year. [Total Recall](https://total-recall.dev) is memory for your agents every day: proactive, local memory that keeps every session and brings the right moment back to Claude Code, Codex and Hermes on its own, before you think to ask.
+
+Your report measures the difference on your own history: what it would take to read your sessions back to answer one question, in tokens and dollars, set against one real Total Recall search on your machine. On Total Recall's published benchmark, reading everything climbs past 1,000,000 tokens and about $1.06 per correct answer as memory grows; Total Recall stays at about $0.17.
 
 The two fit together:
 

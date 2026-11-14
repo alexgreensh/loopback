@@ -1,0 +1,25 @@
+{
+  "name": "loopback",
+  "version": "0.4.0",
+  "description": "A private, honest year-in-review of how you work with AI agents: 26 habits, proof from your own history, and next moves.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "loopback",
+    "shortDescription": "Your year with AI agents, looked back on honestly.",
+    "longDescription": "Reads the session history your agents keep on this machine (Claude Code, Codex, Cursor, Gemini CLI, Factory Droid, Devin, Antigravity and Cowork), scores every session against 26 habits of working with agents, and builds one private HTML report: what you do best, with real moments from your own work, charts that prove whether the work got better, and three to five next moves. Nothing leaves your machine.",
+    "developerName": "Alex Greenshpun",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://github.com/alexgreensh/loopback",
+    "privacyPolicyURL": "https://github.com/alexgreensh/loopback/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/alexgreensh/loopback/blob/main/LICENSE",
+    "defaultPrompt": [
+      "Review my year with agents.",
+      "Run a 96-session loopback preview so I can see what it finds.",
+      "What do I do best with agents, and what should I try next?"
+    ],
+    "brandColor": "#1F1F1C",
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  }
+}

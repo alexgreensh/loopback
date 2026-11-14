@@ -72,6 +72,8 @@ def guards(work, proof, agg, narr, spot, draft):
         if m['label_based'] and m['handcheck'] == 'missing':
             errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {work}/handcheck/, set "ok" on each line, run proof.py --apply-handcheck.')
     if not spot: errs.append(f'No judge spot-check. Run aggregate.py --spotcheck 5, re-judge, write {work}/spotcheck.json.')
+    for x in (agg.get('scorer_check') or {}).get('failed', []):
+        errs.append(f'Scorer check failed on {x["batch"]}: {x["why"]}. Rescore that packet, then run aggregate.py again.')
     eps = {}  # episode id -> session id
     for f in glob.glob(work + '/scores/*.jsonl'):
         for l in open(f):
@@ -404,6 +406,9 @@ figcaption{font-size:15px;margin-top:8px;text-align:center}
 .avg{display:flex;justify-content:space-between;align-items:center;font-size:15px;margin:0 0 12px}.avg b{font:600 17px "JetBrains Mono",monospace}
 .now{display:flex;justify-content:space-between;align-items:center;background:var(--tape);border-radius:10px;padding:6px 12px;margin:0 0 12px;font-weight:600;font-size:15px}.now b{font:700 22px "JetBrains Mono",monospace}
 .vols{display:flex;flex-wrap:wrap;gap:12px;margin:18px 0}.vol{border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-size:15px}.vol b{font-family:"JetBrains Mono",monospace;margin-right:8px}
+.memory{background:#fff;border:2.6px solid var(--ink);border-radius:22px;padding:30px 30px 22px;margin:56px 0;box-shadow:7px 7px 0 var(--ink)}
+.memory h2{margin-top:0}.mrow{display:flex;flex-wrap:wrap;gap:18px;margin:8px 0 18px}.mcol{flex:1 1 300px;border:1.6px dashed var(--ink);border-radius:16px;padding:16px 18px}
+.mbig{font-size:34px;line-height:1.2;font-weight:700;margin:6px 0}.mlab{margin:0;font-size:16px}.mcta{font-size:20px;font-weight:700}.mcta a{color:var(--ink)}
 .strength{background:#fff;border:1.8px solid var(--ink);border-radius:16px;padding:18px 20px;margin:0 0 14px}
 .example{font-size:19px;line-height:1.5;border:1.6px dashed var(--ink);border-radius:14px;padding:14px 18px;margin:-8px 0 28px;background:#fff}
 .quote{font-size:16px;border:1.4px dashed var(--ink);border-radius:12px;padding:8px 12px;margin:8px 0 0}
@@ -424,6 +429,65 @@ details{border:1.6px solid var(--ink);border-radius:14px;padding:12px 16px;margi
 @media(max-width:700px){.dsk{display:none}.mob{display:block}body{font-size:17px}.cards{grid-template-columns:1fr}.hab{grid-template-columns:1fr 64px 46px}h2{font-size:26px;margin-top:56px}}
 @media print{.rec input{display:none}main{padding-top:0}}
 '''
+
+def then_now(agg):
+    """Each habit group where the year started against the latest months: the change the headline is usually about."""
+    G = [g for g in agg['groups'] if g.get('early') is not None and g.get('late') is not None]
+    if len(G) < 2: return ''
+    P = agg.get('periods', {}); e, l = P.get('early') or ['', ''], P.get('late') or ['', '']
+    grew = max(G, key=lambda g: g['late'] - g['early'])
+    W, x0, bw, top, rh = 640, 200, 330, 96, 62
+    o = [f'<text x="20" y="38" font-size="26" font-weight="700" {SANS} fill="{INK}">Then and now</text>',
+         f'<text x="20" y="66" font-size="15" {SANS} fill="{INK}">Dashed line: {E(mname(e[0][:7]))} to {E(mname(e[1][:7]))}. Bar: {E(mname(l[0][:7]))} to {E(mname(l[1][:7]))}.</text>']
+    for i, g in enumerate(G):
+        y = top + i * rh; ex, lx = x0 + bw * g['early'], x0 + bw * g['late']
+        if g is grew and g['late'] - g['early'] > 0.02:
+            o.append(f'<rect x="14" y="{y + 4}" width="{len(g["name"]) * 11.5 + 14}" height="30" rx="4" fill="{TAPE}" transform="rotate(-1.5 14 {y + 4})"/>')
+        o.append(f'<text x="20" y="{y + 26}" font-size="20" font-weight="700" {SANS} fill="{INK}">{E(g["name"])}</text>')
+        o.append(f'<rect x="{x0}" y="{y + 8}" width="{bw}" height="22" rx="8" fill="none" stroke="{INK}" stroke-width="1.6" filter="url(#rough)"/>')
+        o.append(f'<rect x="{x0}" y="{y + 8}" width="{max(4, lx - x0):.0f}" height="22" rx="8" fill="url(#hatch)" stroke="{INK}" stroke-width="1.6" filter="url(#rough)"/>')
+        o.append(f'<line x1="{ex:.0f}" y1="{y}" x2="{ex:.0f}" y2="{y + 38}" stroke="{INK}" stroke-width="2.4" stroke-dasharray="4 3"/>')
+        d = round(100 * (g['late'] - g['early']))
+        o.append(f'<text x="{W - 20}" y="{y + 26}" text-anchor="end" font-size="20" font-weight="700" {MONO} fill="{INK}">{pct(g["late"])}</text>')
+        o.append(f'<text x="{W - 20}" y="{y + 46}" text-anchor="end" font-size="13" {MONO} fill="{INK}">{"+" if d > 0 else ""}{d} {"pt" if abs(d) == 1 else "pts"}</text>')
+    H = top + len(G) * rh + 6
+    alt = 'Then and now: ' + ', '.join(f"{g['name']} {pct(g['early'])} to {pct(g['late'])}" for g in G)
+    return fig(''.join(o), f'0 0 {W} {H}', f'{grew["name"]} moved most: {pct(grew["early"])} early in the year, {pct(grew["late"])} lately.', alt)
+
+OPUS_INPUT = 5.0  # dollars per million input tokens, Claude Opus 5.5 (the price table in Token Optimizer's measure.py)
+RECALL_URL = 'https://total-recall.dev'
+
+def big(n):
+    if n >= 1e9: return f'{n / 1e9:.1f} billion'
+    if n >= 1e6: return f'{n / 1e6:.1f} million'
+    return f'{n:,.0f}'
+
+def memory_banner(meta):
+    """The person's own history against asking a memory for it. Real numbers only: their files' size on disk, and,
+    when Total Recall is installed, one search it actually ran on this machine. No number is ever a placeholder."""
+    raw = meta.get('scored_raw_bytes') or 0
+    if raw < 1e6: return ''
+    tok = raw / 4; cost = tok / 1e6 * OPUS_INPUT; n = meta.get('scored_sessions') or meta.get('sessions') or 0
+    cost_s = f'${cost:,.0f}' if cost < 1000 else f'${round(cost, -2):,.0f}'
+    left = (f'<div class="mcol"><p class="mlab">Reading these {n:,} sessions back yourself</p><p class="mbig"><span class="tape">{big(tok)} tokens</span></p>'
+            f'<p class="mlab">about {cost_s} at Opus input prices, for every question you ask</p></div>')
+    rc = meta.get('recall')
+    if rc and rc.get('tokens'):
+        fast = f' in {rc["seconds"]:g} seconds' if rc.get('seconds') is not None and rc['seconds'] <= 30 else ''
+        x = tok / rc['tokens']
+        right = (f'<div class="mcol"><p class="mlab">Asking Total Recall, on this machine</p><p class="mbig"><span class="tape">{rc["tokens"]:,} tokens</span></p>'
+                 f'<p class="mlab">one search over the same history, answered{fast}. About {big(x)} times less to read.</p></div>')
+        head = 'You already have a memory for all of this.'
+    else:
+        right = ('<div class="mcol"><p class="mlab">Asking Total Recall instead</p><p class="mbig"><span class="tape">up to 97% fewer</span></p>'
+                 '<p class="mlab">tokens than reading everything, on its published benchmark, with 98% on LongMemEval.</p></div>')
+        head = f'Your year is {raw / 1e9:.1f} GB of history. Give your agents a memory for it.' if raw >= 1e9 else 'Give your agents a memory for all of this.'
+    return (f'<section class="memory"><h2>{E(head)}</h2><div class="mrow">{left}{right}</div>'
+            f'<p>Loopback read your history once to write this. <b>Total Recall</b> keeps it, locally, and brings the right moment back to Claude Code, '
+            f'Codex and Hermes on its own, before you think to ask. Nothing leaves your machine, and it costs no tokens until it recalls something.</p>'
+            f'<p class="mcta"><a href="{RECALL_URL}" rel="noopener" target="_blank">Get Total Recall at total-recall.dev</a></p>'
+            f'<p class="thin">Measured while this report was built: your session files\' size on disk, at about 4 characters a token, priced at '
+            f'${OPUS_INPUT:g} per million input tokens.</p></section>')
 
 def scorecard(agg, proof=None):
     out = []
@@ -497,6 +561,10 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         ('Too few cases', ', '.join(h['name'] for g in agg['groups'] for h in g['habits'] if not h['enough']) or 'none'),
         ('Not counted as you', f'{proof.get("harness_sessions", 0):,} sessions a test suite started; {proof.get("model_calls", 0):,} plain model calls (graders, evals, pings, memory indexing), counted for no one; {proof.get("system_started", 0):,} sessions your agents and automations started (their prompts are not counted as your messages)'),
         ('Notes', ' '.join(proof.get('notes', [])) or 'none'),
+        ('Memory comparison', (f'Your {meta.get("scored_sessions", 0):,} scored sessions take {meta.get("scored_raw_bytes", 0) / 1e9:.2f} GB on disk. '
+                               + (f'One Total Recall search on this machine returned about {meta["recall"]["tokens"]:,} tokens; the faster of two timed runs took {meta["recall"]["seconds"]:g} seconds.'
+                                  if (meta.get('recall') or {}).get('tokens') else 'Total Recall is not installed here, so its published benchmark is shown.'))
+                              if meta.get('scored_raw_bytes') else 'not measured in this run'),
         ('Privacy', 'Built on this computer from your own files. Nothing was uploaded.')])
     fonts = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&'
              'family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">') if web_fonts else ''
@@ -512,9 +580,11 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 {flow_svg}
 <h2>Your six groups of habits</h2>
 <p>Each group is scored only on tasks where its habits had a real chance to show up. Short tasks that went fine are not counted against you.</p>
+{then_now(agg)}
 {scorecard(agg, proof)}
 <h2>What you do best</h2>
 {st or '<p>Not enough evidence yet to name a strength with confidence. Score more sessions for a sharper read.</p>'}{hi}
+{memory_banner(meta)}
 <h2>Did the work get better?</h2>
 <p>Quality numbers first: things that went wrong, or got caught before they could. Volume numbers sit apart, because more is not the same as better.</p>
 {''.join(quality) or '<p>No quality numbers had enough data in this window.</p>'}

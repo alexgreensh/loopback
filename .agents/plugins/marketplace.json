@@ -1,0 +1,12 @@
+{
+  "name": "alexgreensh-loopback",
+  "interface": { "displayName": "loopback by alexgreensh" },
+  "plugins": [
+    {
+      "name": "loopback",
+      "source": { "source": "local", "path": "./plugins/loopback" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

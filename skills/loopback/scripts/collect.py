@@ -413,6 +413,27 @@ def discover(a):
 
 def month(t): return t[:7] if t else ''
 
+def recall_probe():
+    """If Total Recall is installed, time one local search so the report can set "read your history yourself"
+    against "ask your memory" with this person's own numbers. Only counts are kept: never the query's results.
+    The first call wakes the search service; the second is timed, as it would be in normal use."""
+    import subprocess, time
+    base = os.environ.get('TOTAL_RECALL_HOME') or HOME + '/.claude/total-recall'
+    tr = next((b for b in (base + '/plugins/total-recall/brain.dist/brain', HOME + '/.total-recall/plugins/total-recall/brain.dist/brain')
+               if os.path.isfile(b) and os.access(b, os.X_OK)), None)
+    if not tr: return None
+    cmd = [tr, 'search', '--query', 'what did we decide and why', '--mode', 'preview', '--limit', '10']
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=180)
+        runs = []
+        for _ in range(2):  # the faster of two warm calls: one slow call on a busy machine says little about the tool
+            t = time.time(); r = subprocess.run(cmd, capture_output=True, text=True, timeout=180); runs.append(time.time() - t)
+        secs = min(runs)
+    except Exception: return None
+    if r.returncode != 0 or not r.stdout.strip(): return None
+    m = re.search(r'([\d,]+) sessions indexed', r.stdout)
+    return {'tokens': round(len(r.stdout) / 4), 'seconds': round(secs, 1), 'indexed': int(m.group(1).replace(',', '')) if m else None}
+
 def extract(a):
     since, until = a.since or '0000', (a.until or '9999') + 'T99'
     os.makedirs(a.out, exist_ok=True); os.makedirs(a.out + '/packets', exist_ok=True)
@@ -421,6 +442,7 @@ def extract(a):
         for p in files(pat):
             try: s = fn(p)
             except Exception: bad[name] += 1; continue
+            s['raw_bytes'] = os.path.getsize(p)  # what an agent would have to read to look back through this session itself
             out.append(s)
     for name, fn in ([] if a.no_local else DBS):
         try: out.extend(fn())
@@ -455,7 +477,7 @@ def extract(a):
                      'interactive': s['interactive'], 'project': s.get('project', False), 'cwd': red(s['cwd'] or '', 200) or None,
                      'harness': is_harness(s['cwd']),
                      'typed': [[t, red(x)] for t, x in s['typed']], 'actions': s['actions'],
-                     'replies': [[t, red(x, 400)] for t, x in s['replies'][-3:]], 'n_replies': len(s['replies']), 'out_tok': s.get('out_tok', 0), 'cloud': bool(s.get('cloud'))})
+                     'replies': [[t, red(x, 400)] for t, x in s['replies'][-3:]], 'n_replies': len(s['replies']), 'out_tok': s.get('out_tok', 0), 'cloud': bool(s.get('cloud')), 'raw_bytes': s.get('raw_bytes', 0)})
     mark_templates(recs)
     with open(a.out + '/sessions.jsonl', 'w') as f:
         for r in recs: f.write(json.dumps(r) + '\n')
@@ -463,13 +485,16 @@ def extract(a):
     meta = {'since': (a.since or (ms[0] + '-01' if ms else '')), 'until': (a.until or (ms[-1] + '-28' if ms else '')),
             'tools': sorted({r['tool'] for r in recs}), 'sessions': len(recs),
             'cloud_in': sum(1 for r in recs if r.get('cloud')), 'cloud_missing': [n for n, sign in CLOUD_ONLY if os.path.exists(sign)],
-            'first_session': min((r['start'] for r in recs), default=''), 'last_session': max((r['start'] for r in recs), default='')}
+            'first_session': min((r['start'] for r in recs), default=''), 'last_session': max((r['start'] for r in recs), default=''),
+            'raw_bytes': sum(r['raw_bytes'] for r in recs), 'raw_sized': sum(1 for r in recs if r['raw_bytes'])}
+    if not a.no_recall_probe: meta['recall'] = recall_probe()
     print(f'{len(recs)} sessions in window from {len({r["tool"] for r in recs})} tools -> {a.out}/sessions.jsonl')
     if copies: print(f'  {copies} sessions were full copies of others (forks, resumes); copied messages and actions are counted once')
     for k, v in bad.items(): print(f'  skipped {v} unreadable {k} files')
     stats(recs, a.out)
     info = packets(recs, a.out, a.sample, batch_size=a.batch_size, max_chars=a.max_chars)
     meta['coverage'] = info['coverage']; meta['pool_size'] = info['pool_size']; meta['scored_sessions'] = info['sessions']
+    meta['scored_raw_bytes'] = info['raw_bytes']
     json.dump(meta, open(a.out + '/meta.json', 'w'), indent=1)
 
 CORR = re.compile(r"^(no[,.! ]|nope|wrong|that'?s (not|wrong)|not what i|you (missed|forgot|didn'?t)|why did you|stop\b|undo|revert that|"
@@ -678,7 +703,8 @@ def packets(recs, out, n='all', ids=None, ci=False, batch_size=24, max_chars=600
     if mode != 'ids' and len(pick) != 96 and len(pool) > 96:  # show the cheap preview too, so a person can pick it
         n96 = 96; est96, mins96 = _estimate(n96, -(-n96 // batch_size), round(packet_chars * n96 / len(pick)), sys_chars, rub_chars)
         print('  for a preview instead: ' + _est_line(n96, -(-n96 // batch_size), batch_size, est96, mins96) + '  (rerun with --sample 96)')
-    return {'coverage': 'all' if mode == 'all' else 'sample', 'pool_size': len(pool), 'sessions': len(pick)}
+    return {'coverage': 'all' if mode == 'all' else 'sample', 'pool_size': len(pool), 'sessions': len(pick),
+            'raw_bytes': sum(r.get('raw_bytes', 0) for r in pick)}
 
 def _read(path, cap):
     if SKIP_NAME.search(os.path.basename(path)) or not os.path.isfile(path): return ''
@@ -739,6 +765,7 @@ if __name__ == '__main__':
     ap.add_argument('cmd', choices=['discover', 'extract', 'packets']); ap.add_argument('--out'); ap.add_argument('--since'); ap.add_argument('--until')
     ap.add_argument('--export', action='append', help='Claude.ai or ChatGPT export folder or conversations.json (repeatable)')
     ap.add_argument('--no-local', action='store_true', help='read only the exports you name, not this machine\'s agent logs')
+    ap.add_argument('--no-recall-probe', action='store_true', help='skip timing one local Total Recall search for the report\'s memory comparison')
     ap.add_argument('--ci', action='store_true', help='add GitHub Actions runs as checks (needs gh signed in; reads run history, never starts a run)')
     ap.add_argument('--ids', help='file of tool:id lines (packets/sample-ids.txt) to re-score the same sessions')
     ap.add_argument('--sample', default='all', help='sessions to score: "all" (the default, every scoreable session) or a number; 48 quick, 96 preview, 192 deep')
@@ -760,4 +787,5 @@ if __name__ == '__main__':
         if os.path.exists(mf):
             meta = json.load(open(mf))
             meta['coverage'] = info['coverage']; meta['pool_size'] = info['pool_size']; meta['scored_sessions'] = info['sessions']
+            meta['scored_raw_bytes'] = info['raw_bytes']
             json.dump(meta, open(mf, 'w'), indent=1)
