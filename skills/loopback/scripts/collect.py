@@ -10,15 +10,21 @@ session, secrets redacted), WORK/stats.json (monthly counts for proof.py) and WO
 sessions for the scoring subagents, every scoreable session by default). It reads only the session-log paths below
 and the exports you name. It never opens files whose names suggest credentials, and it never sends anything anywhere.
 """
-import argparse, collections, datetime as dt, glob, json, os, random, re, subprocess, sys
+import argparse, collections, datetime as dt, glob, json, os, pathlib, random, re, subprocess, sys, urllib.request, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cursor_history
+
+def _sqlite_uri(path, params='mode=ro'):
+    # pathname2url handles Windows drive letters and escapes spaces, '#' and '?'
+    return f'file:{urllib.request.pathname2url(os.path.abspath(path))}?{params}'
 
 HOME = os.path.expanduser('~')
 SKIP_NAME = re.compile(r'cred|token|oauth|auth|cookie|secret|key|password|\.env', re.I)
 SECRET = re.compile(r'(sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|'
                     r'AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z_\-]{30,}|eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|'
+                    r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|'
                     r'-----BEGIN [A-Z ]*PRIVATE KEY-----|'
+                    r'(?i:secret|token|key|password|passwd|auth)\s*[:=]\s*["\']?[A-Za-z0-9/+=_-]{20,}["\']?|'
                     r'\b(?:tok|key|token|api|apikey|secret|pat|sess|bearer)[_-][A-Za-z0-9_\-]{16,}|'   # vendor-style prefixed tokens
                     r'\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Z])(?=[A-Za-z0-9_\-]*[a-z])[A-Za-z0-9_\-]{32,}\b)')  # long mixed-case random strings
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -90,14 +96,18 @@ def mark_templates(recs, min_repeat=5):
     exact = collections.Counter(r['typed'][0][1].strip() for r in recs if not r['subagent'] and r['typed'])
     for r in recs:
         k = _open_key(r)
-        r['templated'] = bool(not r['subagent'] and not HUMAN_PREFIX.match(k) and ((len(k) >= 12 and c[k] >= min_repeat) or (len(k) >= 2 and c[k] >= 20)))  # short pings like 'PONG' repeat far more
-        if not r['subagent'] and r['typed'] and BRIEF.match(r['typed'][0][1]): r['templated'] = True
+        is_web = r['tool'] in ('claude-ai', 'chatgpt')  # web chat exports have no terminal scheduler
+        has_brief = bool(r['typed'] and BRIEF.match(r['typed'][0][1]))
+        repeated = bool(not is_web and not r['subagent'] and not HUMAN_PREFIX.match(k)
+                        and ((len(k) >= 12 and c[k] >= min_repeat) or (len(k) >= 2 and c[k] >= 20)))  # short pings like 'PONG' repeat far more
+        r['templated'] = bool(repeated and (not r['interactive'] or has_brief or len(r['typed']) == 1))
+        if not is_web and not r['subagent'] and has_brief: r['templated'] = True
         # A bot relaying the person's own message (phone, chat): they started it, whatever launched the process.
         r['relayed'] = bool(not r['subagent'] and r['typed'] and RELAY.match(r['typed'][0][1]))
         if r['relayed']: r['templated'] = False
         r['noise'] = None if r['subagent'] or r['relayed'] else noise_reason(r)
         if (not r['noise'] and not r['subagent'] and not r['relayed'] and r['typed'] and exact[r['typed'][0][1].strip()] >= min_repeat
-                and len(r['typed'][0][1]) <= EVAL_SET_MAX and (not r['interactive'] or r['templated']) and not BRIEF.match(r['typed'][0][1])):
+                and len(r['typed'][0][1]) <= EVAL_SET_MAX and (not r['interactive'] or r['templated']) and not has_brief):
             r['noise'] = 'eval set'  # the same short question, run headless again and again
     return recs
 
@@ -125,9 +135,10 @@ def claude_like(path, tool):
     s = {'tool': tool, 'id': os.path.basename(os.path.dirname(path)) if path.endswith('audit.jsonl') else os.path.basename(path)[:-6],
          'typed': [], 'actions': [], 'replies': [], 'subagent': os.path.basename(path).startswith('agent-'), 'interactive': True, 'cwd': None, 'out_tok': 0}
     seen_msg = set()  # one reply is logged once per content block, each line repeating its usage
-    own_sub = s['subagent'] or '/subagents/' in path  # a subagent's own file: every turn is a sidechain, keep them
+    own_sub = s['subagent'] or 'subagents' in pathlib.Path(path).parts  # a subagent's own file: every turn is a sidechain, keep them
     side = total = 0; sdk = False
-    for line in open(path, errors='ignore'):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+      for line in fh:
         try: d = json.loads(line)
         except ValueError: continue
         t = (d.get('timestamp') or d.get('_audit_timestamp') or '')[:19]
@@ -164,7 +175,8 @@ def claude_like(path, tool):
 
 def codex(path):
     s = {'tool': 'codex', 'id': os.path.basename(path)[:-6], 'typed': [], 'actions': [], 'replies': [], 'subagent': False, 'interactive': True, 'cwd': None, 'out_tok': 0}
-    for line in open(path, errors='ignore'):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+      for line in fh:
         try: d = json.loads(line)
         except ValueError: continue
         p = d.get('payload') or {}; t = (d.get('timestamp') or '')[:19]
@@ -186,7 +198,7 @@ def codex(path):
     return s
 
 def gemini(path):
-    d = json.load(open(path, errors='ignore'))
+    with open(path, encoding='utf-8', errors='replace') as fh: d = json.load(fh)
     s = {'tool': 'gemini', 'id': d.get('sessionId', os.path.basename(path)), 'typed': [], 'actions': [], 'replies': [], 'subagent': False, 'interactive': True, 'cwd': None, 'out_tok': 0}
     for m in d.get('messages') or []:
         t = (m.get('timestamp') or '')[:19]; c = m.get('content')
@@ -199,19 +211,32 @@ def gemini(path):
     return s
 
 def exports(path):
-    """Claude.ai or ChatGPT data export: a conversations.json file or the folder holding it."""
-    f = path if path.endswith('.json') else os.path.join(path, 'conversations.json')
-    data = json.load(open(f, errors='ignore'))
+    """Claude.ai or ChatGPT data export: a .zip archive, conversations.json file, or folder holding it."""
+    if os.path.isfile(path) and (path.lower().endswith('.zip') or zipfile.is_zipfile(path)):
+        with zipfile.ZipFile(path) as zf:
+            hits = [n for n in zf.namelist()
+                    if not n.startswith('__MACOSX/') and os.path.basename(n) == 'conversations.json']
+            if not hits: raise FileNotFoundError('conversations.json not found in zip archive')
+            hits.sort(key=lambda n: (n.count('/'), len(n)))
+            data = json.loads(zf.read(hits[0]).decode('utf-8', 'replace'))
+    else:
+        f = path if path.endswith('.json') else os.path.join(path, 'conversations.json')
+        with open(f, encoding='utf-8', errors='replace') as fh: data = json.load(fh)
     for c in data:
         if 'chat_messages' in c:  # Claude.ai
             s = {'tool': 'claude-ai', 'id': c.get('uuid', '')[:12], 'typed': [], 'actions': [], 'replies': [], 'subagent': False, 'interactive': True, 'cwd': None,
                  'project': bool(c.get('project_uuid') or c.get('project'))}
             for m in c['chat_messages']:
                 t = (m.get('created_at') or '')[:19]
-                x = m.get('text') or ' '.join(i.get('text', '') for i in m.get('content') or [] if isinstance(i, dict))
-                if m.get('sender') == 'human' and x.strip(): s['typed'].append((t, x.strip()))
-                elif x.strip(): s['replies'].append((t, x))
-                for a in m.get('attachments') or []: s['actions'].append((t, 'attachment'))
+                content = m.get('content') or []
+                x = m.get('text') or ' '.join(i.get('text', '') for i in content if isinstance(i, dict) and i.get('type', 'text') == 'text')
+                if m.get('sender') == 'human':
+                    if x.strip(): s['typed'].append((t, x.strip()))
+                else:
+                    if x.strip(): s['replies'].append((t, x))
+                    for i in content:
+                        if isinstance(i, dict) and i.get('type') == 'tool_use':
+                            s['actions'].append((t, i.get('name') or 'tool'))
             yield s
         elif 'mapping' in c:  # ChatGPT
             s = {'tool': 'chatgpt', 'id': str(c.get('id') or c.get('conversation_id') or '')[:12], 'typed': [], 'actions': [], 'replies': [],
@@ -219,7 +244,7 @@ def exports(path):
             nodes = [n['message'] for n in c['mapping'].values() if n.get('message')]
             nodes.sort(key=lambda m: m.get('create_time') or 0)
             for m in nodes:
-                ts = m.get('create_time'); t = dt.datetime.utcfromtimestamp(ts).isoformat()[:19] if ts else ''
+                ts = m.get('create_time'); t = dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat()[:19] if ts else ''
                 parts = (m.get('content') or {}).get('parts') or []
                 x = ' '.join(p for p in parts if isinstance(p, str))
                 role = (m.get('author') or {}).get('role')
@@ -235,7 +260,7 @@ def devin_db(path=DEVIN_DB):
     sessions; older ones survive only as the prompts typed into them, so those count for timing, not actions."""
     import sqlite3
     if not os.path.isfile(path): return
-    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    db = sqlite3.connect(_sqlite_uri(path, 'mode=ro'), uri=True)
     iso = lambda x: dt.datetime.fromtimestamp(x, dt.timezone.utc).isoformat()[:19]
     full = set()
     for sid, cwd in db.execute('select id, working_directory from sessions where hidden = 0'):
@@ -262,10 +287,10 @@ def codex_db(home=CODEX_HOME, have=()):
     """Newer Codex keeps old threads in SQLite and prunes the transcript files, so the files alone show a week.
     Read-only. Threads with a transcript file already read are skipped (ids in `have`)."""
     import sqlite3
-    st, hi = home + '/state_5.sqlite', home + '/thread_history_1.sqlite'
+    st, hi = os.path.join(home, 'state_5.sqlite'), os.path.join(home, 'thread_history_1.sqlite')
     if not os.path.isfile(st): return
-    db = sqlite3.connect(f'file:{st}?mode=ro', uri=True)
-    hdb = sqlite3.connect(f'file:{hi}?mode=ro', uri=True) if os.path.isfile(hi) else None
+    db = sqlite3.connect(_sqlite_uri(st, 'mode=ro'), uri=True)
+    hdb = sqlite3.connect(_sqlite_uri(hi, 'mode=ro'), uri=True) if os.path.isfile(hi) else None
     iso = lambda ms: dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).isoformat()[:19]
     for tid, cwd, src, tsrc, c_ms, u_ms, first in db.execute(
             'select id, cwd, source, coalesce(thread_source, ""), coalesce(created_at_ms, created_at*1000), '
@@ -299,11 +324,12 @@ def droid(path):
     s = {'tool': 'droid', 'id': os.path.basename(path)[:-6], 'typed': [], 'actions': [], 'replies': [], 'subagent': False,
          'interactive': True, 'cwd': None, 'out_tok': 0}
     try:
-        meta = json.load(open(path[:-6] + '.settings.json'))
+        with open(path[:-6] + '.settings.json', encoding='utf-8', errors='replace') as fh: meta = json.load(fh)
         s['out_tok'] = int((meta.get('tokenUsage') or {}).get('outputTokens') or 0)
         if any((g or {}).get('name') == 'exec' for g in meta.get('tags') or []): s['interactive'] = False  # droid exec: started by a script
     except (OSError, ValueError): pass
-    for line in open(path, errors='ignore'):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+      for line in fh:
         try: d = json.loads(line)
         except ValueError: continue
         if d.get('type') == 'session_start': s['cwd'] = d.get('cwd'); continue
@@ -328,24 +354,26 @@ def antigravity(dirs=AGY_DIRS):
     import sqlite3
     summ = {}
     for d in dirs:
-        p = d + '/conversation_summaries.db'
+        p = os.path.join(d, 'conversation_summaries.db')
         if not os.path.isfile(p): continue
-        db = sqlite3.connect(f'file:{p}?immutable=1', uri=True)
+        db = sqlite3.connect(_sqlite_uri(p, 'immutable=1'), uri=True)
         for cid, prev, t_mod, t_in, ws, depth, src in db.execute('select conversation_id, preview, last_modified_time, last_user_input_time, '
                                                          'workspace_uris, nesting_depth, source from conversation_summaries'):
             summ.setdefault(cid, (prev, t_mod, t_in, ws, depth, 'CLI' in (src or '')))
     trans = {}
     for d in dirs:
-        for f in glob.glob(d + '/brain/*/.system_generated/logs/transcript.jsonl'): trans.setdefault(f.split('/')[-4], f)
+        for f in glob.glob(os.path.join(d, 'brain', '*', '.system_generated', 'logs', 'transcript.jsonl')):
+            trans.setdefault(pathlib.Path(f).parts[-4], f)
     for cid in set(summ) | set(trans):
         prev, t_mod, t_in, ws, depth, cli = summ.get(cid, ('', '', '', '[]', 0, False))
-        cli = cli or '/antigravity-cli/' in trans.get(cid, '')  # agy, the CLI, is a separate tool for the delegate-tools question
+        cli = cli or (cid in trans and 'antigravity-cli' in pathlib.Path(trans[cid]).parts)  # agy, the CLI, is a separate tool for the delegate-tools question
         try: cwd = (json.loads(ws or '[]') or [''])[0].replace('file://', '') or None
         except ValueError: cwd = None
         s = {'tool': 'agy' if cli else 'antigravity', 'id': cid, 'typed': [], 'actions': [], 'replies': [], 'subagent': bool(depth),
              'interactive': True, 'cwd': cwd, 'out_tok': 0}
         if cid in trans:
-            for line in open(trans[cid], errors='ignore'):
+            with open(trans[cid], encoding='utf-8', errors='replace') as fh:
+              for line in fh:
                 try: st = json.loads(line)
                 except ValueError: continue
                 t = (st.get('created_at') or '')[:19]
