@@ -10,6 +10,8 @@ does not exist, or an em-dash in the narrative. Each refusal names the fix.
 --web-fonts loads Outfit and JetBrains Mono from Google Fonts when the file is opened (a font request, no data).
 """
 import argparse, glob, html, json, math, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import volume_plate  # noqa: E402
 
 INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
 MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
@@ -79,7 +81,7 @@ def guards(work, proof, agg, narr, spot, draft):
         for l in open(f):
             try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
             except (ValueError, KeyError): pass
-    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {})
+    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {}, volume_plate.load(work) or {})
     ex = narr.get('headline_example') or {}
     texts = [narr.get('headline', ''), narr.get('story', ''), ex.get('text', '')] + [x for r in narr.get('recs', []) for x in (r.get('title', ''), r.get('why', ''), r.get('try', ''))]
     texts += [x for h in narr.get('highlights', []) + narr.get('strengths', []) for x in (h.get('title', ''), h.get('text', ''))]
@@ -592,6 +594,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 <h2>How much the agents carry</h2>
 {pmap}
 {''.join(other)}
+{volume_plate.section(WORK_DIR)}
 <h2>Your next moves</h2>
 {recs}
 <h2>How we counted</h2>

@@ -49,13 +49,14 @@ BRIEF = re.compile(r'^(?:\s|<pasted_content[^>]*>)*\W*(you are (the|a|an) [\w ,/
 # benchmarks or evals reads far more autonomous than it was (one person's October: 95% with them, 91% hand-checked).
 NOISE = [
     ('benchmark or grader', re.compile(r"score this answer|(score|grade|judge)\b.{0,60}\bagainst (the )?ground truth|gold answer:|correct answer,? and a response|"
-        r"^\W*you are (a|an|the) (judge|grader|evaluator)\b|^\W*(judge|grade) (this|the following)\b|you are grading|"
-        r"answer\w* (the question )?using only the (retrieved|provided)|based on the conversation sessions below, answer|"
+        r"^\W*(system\W*)?you are (a|an|the) ([\w-]+ ){0,2}(judge|grader|evaluator|classifier)\b|^\W*(judge|grade) (this|the following)\b|you are grading|"
+        r"answer\w* (the )?(questions? )?using only the (retrieved|provided|information|context)|based on the conversation sessions below, answer|"
         r"given this question and retrieved context|longmemeval|locomo\b|output only a single (integer|number)", re.I)),
     ('eval', re.compile(r"^\W*follow (the instructions in )?(the )?rubric|^\W*(rate|score) (this|the following|each)\b.{0,60}\bscale", re.I)),
     ('memory indexing', re.compile(r"^\W*for each session summary below|^\W*generate \d+\W*\d*.{0,20}search queries|"
         r"^\W*you are (a|an) (session intelligence|precise fact-extraction|knowledge synthesis) system|"
-        r"^\W*you are generating search queries|^\W*name each coding session", re.I)),
+        r"^\W*you are generating search queries|^\W*name each coding session|^\W*you are the [\w-]+ memory card builder|"
+        r"^\W*you are an? (precision |precise )?([\w-]+ )?memory[- ](extraction|consolidation) engine", re.I)),
     ('ping', re.compile(r"^\W*(please )?(reply|respond|answer|say|output|print|return)( back)?( with)?( exactly| only| just| literally)?"
         r"( the)?( single)?( word)?\W+\S+(\s+\S+){0,4}\W*$|^\W*(ping|pong|hi|hello|hey|test|testing)\W*$|^\W*say hello\b.{0,30}$|"
         r"^\W*what model are you\b|reply with (exactly|just|only|literally)\b.{0,60}$", re.I)),
