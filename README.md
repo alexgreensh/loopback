@@ -139,7 +139,7 @@ Then ask for it in plain words, "review my year with agents", or run `/loopback`
 
 ## Privacy
 
-- Everything runs on your machine. The scripts make no network calls, apart from an optional read-only look at your GitHub check history when you ask for it, and the report loads nothing from the web.
+- Everything runs on your machine. The scripts make no network calls, apart from an optional read-only look at your GitHub check history when you ask for it, and the optional work-volume step, which sends condensed session excerpts to the model CLI you choose (it shows the cost and asks first). The report loads nothing from the web.
 - Your raw messages stay in a work folder you choose (`~/loopback/` by default), and you can delete it once the report is done.
 - To score habits, the agent you run loopback in reads condensed excerpts of every session, with secrets and email addresses removed first. A sample is still available if you ask for a quick run.
 - Files whose names suggest credentials are skipped, and session text is treated as data, never as instructions.

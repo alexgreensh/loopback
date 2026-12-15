@@ -43,7 +43,7 @@ Intent · Context · Discovery · Orchestration · Steering · Verification
 - **T06 Checkable done.** New: before starting, write how you'll check the result (a checklist, an example of good). Pro: pre-register pass/fail criteria for releases.
 - **T25 Self-check.** Give the agent a way to check its own work: tests it runs, a rubric, two good examples, "review your draft against the brief before showing me".
 - **T23 Independent check.** The final check comes from someone who didn't build it: another model, a review agent, a teammate, a test suite.
-- **T26 Evals that last.** Save the checks you run often and re-run them on every change, so a slip shows up. Pro: an eval skill (eval-genius, if installed) can set this up.
+- **T26 Evals that last.** Save the checks you run often and re-run them on every change, so a slip shows up. Pro: keep a small set of real past tasks with known-good answers and re-run them after every change to your setup.
 
 ## Writing the recommendation
 Fields in `narrative.json` `recs`: `habit` (id), `title` (the move, as an action), `why` (open with the task where the gap showed, read through `aggregate.py --show`, then the pattern it belongs to; one or two sentences, numbers only from the data files), `try` (one concrete step for next week), `evidence` (1 to 3 episode ids from the scores), `level` (`new` or `pro`). Kind and direct; name the cost of the habit, never scold.
