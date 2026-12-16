@@ -92,6 +92,20 @@ def quality_beside(work, base):
     return lead + ', and '.join(parts) + '.'
 
 
+def _where_hours(v):
+    """Plain account of where the person-hours come from, so nobody reads them as measured."""
+    est = v.get('estimators') or {}
+    who = ' and '.join(k for k, _ in sorted(est.items(), key=lambda t: -t[1])) if est else 'a language model'
+    spread = v.get('reading_spread_median')
+    return (f'Where those hours come from: {who} read a cut-down log of each of {v.get("sessions_estimated", 0):,} sampled sessions '
+            '(what you asked, what the agents did, files written, time busy) and guessed the hours, guided by fixed anchors '
+            'such as about 5 hours for a simple web page and 2 to 3 days for a written-up scan of 20 sources. '
+            'Each session got five separate guesses and the middle one counts'
+            + (f'; for a typical session the highest guess was {spread:.0f}x the lowest' if spread else '') + '. '
+            'Nobody timed a real person, so the hours are a rough size: compare months with each other, '
+            'since every month is measured with the same ruler, rather than reading any one total as exact.')
+
+
 def section(work):
     v = load(work)
     if not v or not v.get('months'): return ''
@@ -106,8 +120,7 @@ def section(work):
     # The person-hours are only the ruler that makes months comparable; the chart itself is days to repeat the base month.
     cap = (f'{bm} took you {bd} days of work with your agents. Each row: how many days that month needed to get the same amount of work done, '
            f'how many times faster that is, and the 5-95% range. To compare months, each session\'s work is sized one way: '
-           f'the hours a skilled person would need for it without AI, estimated by a model (median of five readings, '
-           f'{v.get("sessions_estimated", 0):,} sampled sessions). '
+           f'the hours a skilled person would need for it without AI. ' + _where_hours(v) + ' '
            + (f'What the work was in {lmn}: {mixs}. ' if mixs else '')
            + f'Big jobs: {week:.0f}% of it came from single tasks that would each take a person a workweek or more.'
            + (' * = a part month.' if any(v['months'][m]['days_observed'] < 20 for m in ms) else '')
@@ -117,6 +130,7 @@ def section(work):
         q = quality_beside(work, base)
         box = (f'<div class="memory"><div class="mbig">Each hour of your attention carried about {per:.0f} hours of person-work.</div>'
                f'<p>In {E(lmn)}: the hours a skilled person without AI would need for what got done, divided by the hours you spent steering.'
-               + (f' {E(q)}' if q else '') + '</p></div>')
+               + (f' {E(q)}' if q else '') + '</p><p><b>A model\'s estimate, not a stopwatch.</b> Nobody timed a person; '
+               'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are made is under the chart.</p></div>')
     return (f'<h2>How much work got done</h2>{box}<figure class="plate"><div class="dsk">{_strip(v, ms, base, False)}</div>'
             f'<div class="mob">{_strip(v, ms, base, True)}</div><figcaption>{E(cap)}</figcaption></figure>')

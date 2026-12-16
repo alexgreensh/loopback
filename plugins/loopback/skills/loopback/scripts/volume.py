@@ -194,8 +194,18 @@ def run(a):
             done += 1
             if n or not STOP: print(f'  [{done}/{len(todo)}] {os.path.basename(path)}: {n} estimates' + (f'  FAILED {err}' if not n else ''), flush=True)
     left = sum(1 for _, o in todo if not os.path.exists(o))
+    _note_estimator(vd, a.model, len(todo) - left)
     if STOP: print(f'Stopped: the estimator hit a usage limit ({STOP[0][:160]}). {left} packets left; rerun later or with another --estimator.')
     elif left: print(f'{left} packets failed; rerun the same command to retry only those.')
+
+
+def _note_estimator(vd, model, n):
+    # The report names the model(s) behind the hours; a reader can't weigh an estimate without knowing whose it is.
+    if not n: return
+    p = vd + '/estimators.json'
+    e = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
+    e[model] = e.get(model, 0) + n
+    json.dump(e, open(p, 'w', encoding='utf-8'), indent=1)
 
 
 def _days(mo, first, last):
@@ -309,6 +319,8 @@ def aggregate(a):
     print('\nShare by how long the work would take a person (%):')
     for mo in months: print(f'  {mo}: ' + ', '.join(f'{k} {v}' for k, v in out['months'][mo]['share_by_length'].items()))
     spread = [max(v) / max(min(v), 0.05) for s, v in reads.items() if len(v) >= 3 and max(v) > 0]
+    ep = vd + '/estimators.json'
+    out['estimators'] = json.load(open(ep, encoding='utf-8')) if os.path.exists(ep) else {}
     out['reading_spread_median'] = round(statistics.median(spread), 2) if spread else None
     out['unparsed_lines'] = bad; out['sessions_estimated'] = len(est); out['sessions_sampled'] = len(sess)
     top = sorted(est, key=lambda s: -est[s])[:10]
