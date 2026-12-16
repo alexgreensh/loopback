@@ -124,15 +124,33 @@ def section(work):
     wid = sorted((v['months'][m]['x_range_5_95'][1] - v['months'][m]['x_range_5_95'][0]) / 2 / v['months'][m]['x_base_per_day']
                  for m in ms if m != base and v['months'][m]['x_base_per_day'])
     wid = wid[len(wid) // 2] if wid else 0
-    cap = (f'{bm} took you {bd} days of work with your agents. Each calendar: the days that month needed to get the same amount of work done, '
-           f'and how many times {bm}\'s volume per day that is. '
-           + (f'These are middle estimates from a sample; a typical month could be about {wid * 100:.0f}% higher or lower. ' if wid else '')
-           + f'To compare months, each session\'s work is sized one way: '
-           f'the hours a skilled person would need for it without AI. ' + _where_hours(v) + ' '
-           + (f'What the work was in {lmn}: {mixs}. ' if mixs else '')
-           + f'Big jobs: {week:.0f}% of it came from single tasks that would each take a person a workweek or more.'
-           + (' * = a part month.' if any(v['months'][m]['days_observed'] < 20 for m in ms) else '')
-           + ' This is volume, not quality: it says how much got done, never that it was good.')
+    # Legend is a visual key plus short notes; the long method sits in a closed <details>, never a wall of caption text.
+    lx = v['months'][ms[-1]]['x_base_per_day']
+    part = any(v['months'][m]['days_observed'] < 20 for m in ms)
+    key = (f'<div class="vk"><span><i class="vk1"></i>a day of work needed</span><span><i class="vk0"></i>rest of the month</span>'
+           f'<span><b>{lx:.1f}x volume</b> = that month did {lx:.1f} times {E(bm)}\'s work per day</span>'
+           + ('<span><b>*</b> = month not over yet</span>' if part else '') + '</div>')
+    cols = ['var(--ink)', '#e0a800', '#9a968c', '#cbc7bd']
+    segs = [(KIND_WORD.get(k, k), pc, cols[i % 4]) for i, (k, pc) in enumerate(mix) if pc >= 1]
+    mixh = ''
+    if segs:
+        mixh = (f'<div class="vmix"><div class="vmix-t">What {E(lmn)}\'s work was</div><div class="vbar">'
+                + ''.join(f'<i style="width:{pc}%;background:{c}"></i>' for _, pc, c in segs) + '</div><div class="vmix-k">'
+                + ''.join(f'<span><i style="background:{c}"></i>{pc:.0f}% {E(w)}</span>' for w, pc, c in segs)
+                + f'</div><div class="vmix-n">{week:.0f}% came from big single jobs, a workweek or more each for a person</div></div>')
+    notes = [f'<b>Measured in:</b> hours a skilled person would need without AI, estimated by a model. Nobody timed a person.',
+             (f'<b>Give or take:</b> about {wid * 100:.0f}% on a typical month (it is a sample).' if wid else ''),
+             '<b>Volume, not quality:</b> it says how much got done, never that it was good.']
+    cap = (key + mixh + '<ul class="vnote">' + ''.join(f'<li>{n}</li>' for n in notes if n) + '</ul>'
+           f'<details class="vhow"><summary>How the hours are made</summary><p>{E(_where_hours(v))}</p></details>')
+    css = ('<style>.vk{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:14px 0 4px}.vk span{display:flex;align-items:center;gap:7px}'
+           '.vk i{width:18px;height:12px;display:inline-block}.vk1{background:var(--ink)}.vk0{background:#efece5}'
+           '.vmix{margin:16px 0 6px}.vmix-t{font-weight:600;font-size:15px;margin-bottom:6px}'
+           '.vbar{display:flex;height:16px;border:1.5px solid var(--ink);border-radius:4px;overflow:hidden}.vbar i{display:block}'
+           '.vmix-k{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin-top:6px}.vmix-k span{display:flex;align-items:center;gap:6px}'
+           '.vmix-k i{width:10px;height:10px;border-radius:50%;display:inline-block}.vmix-n{font-size:14px;opacity:.75;margin-top:4px}'
+           '.vnote{font-size:14px;margin:12px 0 6px;padding-left:18px}.vnote li{margin:3px 0}'
+           '.vhow{font-size:14px;margin-top:6px}.vhow summary{cursor:pointer;font-weight:600}.vhow p{opacity:.85;margin:6px 0 0}</style>')
     box = ''
     if per:
         q = quality_beside(work, base)
@@ -140,4 +158,4 @@ def section(work):
                f'<p>In {E(lmn)}: the hours a skilled person without AI would need for what got done, divided by the hours you spent steering.'
                + (f' {E(q)}' if q else '') + '</p><p><b>A model\'s estimate, not a stopwatch.</b> Nobody timed a person; '
                'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are made is under the chart.</p></div>')
-    return (f'<h2>How much work got done</h2>{box}<figure class="plate">{_calendar(v, ms, base)}<figcaption>{E(cap)}</figcaption></figure>')
+    return (f'<h2>How much work got done</h2>{box}<figure class="plate">{_calendar(v, ms, base)}{css}<div class="vlegend">{cap}</div></figure>')
