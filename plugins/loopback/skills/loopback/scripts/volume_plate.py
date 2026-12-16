@@ -38,7 +38,7 @@ def _strip(v, ms, base, phone):
     # Full month name where there is room; the phone plate is too narrow for "September's".
     bm = (MON if phone else FULL)[int(base[5:7]) - 1]
     o = [f'<text x="16" y="30" font-size="{16 if phone else 22}" font-weight="700" {MONO} fill="{INK}">Time to do a month of {bm}\'s work again</text>',
-         f'<text x="16" y="52" font-size="{11 if phone else 13}" {MONO} fill="{INK}">{"MULTIPLE OF " + bm.upper() + " PER DAY, LOG SCALE" if phone else "PERSON-TIME OF WORK PER DAY, AS A MULTIPLE OF " + bm.upper() + " (LOG SCALE)"}</text>']
+         f'<text x="16" y="52" font-size="{11 if phone else 13}" {MONO} fill="{INK}">{"BAR: TIMES FASTER THAN " + bm.upper() + ", LOG SCALE" if phone else "BAR: HOW MANY TIMES FASTER THAN " + bm.upper() + " (LOG SCALE)"}</text>']
     for i, m in enumerate(ms):
         d = v['months'][m]; y = top + i * row; x = max(d['x_base_per_day'], 0.0); last = i == len(ms) - 1
         lo, hi = d['x_range_5_95']; thin = d['days_observed'] < 20
@@ -64,9 +64,12 @@ def section(work):
     mixs = ', '.join(f'{KIND_WORD.get(k, k)} {p:.0f}%' for k, p in mix if p >= 1)
     week = lm['share_by_length'].get('a workweek or more', 0)
     per = lm.get('person_hours_per_your_hour'); bm = FULL[int(base[5:7]) - 1]; lmn = FULL[int(ms[-1][5:7]) - 1]
-    cap = (f'How long a skilled person without AI would need for what your agents delivered, estimated per session by a model '
-           f'(median of five readings, {v.get("sessions_estimated", 0):,} sampled sessions) and added up per day. Each row: how long that '
-           f'month\'s agents took to do a whole month of {bm}\'s work, its multiple of {bm}\'s daily pace, and the 5-95% range. '
+    bd = v['months'][base].get('calendar_days', 30)
+    # The person-hours are only the ruler that makes months comparable; the chart itself is days to repeat the base month.
+    cap = (f'{bm} took you {bd} days of work with your agents. Each row: how many days that month needed to get the same amount of work done, '
+           f'how many times faster that is, and the 5-95% range. To compare months, each session\'s work is sized one way: '
+           f'the hours a skilled person would need for it without AI, estimated by a model (median of five readings, '
+           f'{v.get("sessions_estimated", 0):,} sampled sessions). '
            + (f'In {lmn} the work was {mixs}; ' if mixs else f'In {lmn}, ')
            + f'{week:.0f}% of it would take a person a workweek or more.'
            + (f' Each hour of your attention carried about {per:.0f} hours of person-work.' if per else '')
