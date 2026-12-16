@@ -11,28 +11,39 @@ Two places, both on this machine:
 Cursor publishes no schema for either, so every field is read defensively: a format change drops a field,
 never invents one. The IDE database is opened read-only (mode=ro), because Cursor may be running.
 """
-import datetime as dt, glob, json, os, re, sqlite3, sys
+import datetime as dt, glob, json, os, pathlib, re, sqlite3, sys, urllib.parse, urllib.request
 
 HOME = os.path.expanduser('~')
 QUERY_TAG = re.compile(r'</?(user_query|user_info|attached_files|additional_data|system_reminder)>', re.I)
 
 
+def _sqlite_uri(path, params='mode=ro'):
+    # pathname2url handles Windows drive letters and escapes spaces, '#' and '?'
+    return f'file:{urllib.request.pathname2url(os.path.abspath(path))}?{params}'
+
+
 def ide_root():
-    if sys.platform == 'darwin': return HOME + '/Library/Application Support/Cursor/User'
-    if sys.platform.startswith('win'): return os.path.join(os.environ.get('APPDATA') or HOME + '/AppData/Roaming', 'Cursor', 'User')
+    if sys.platform == 'darwin': return os.path.join(HOME, 'Library', 'Application Support', 'Cursor', 'User')
+    if sys.platform.startswith('win'): return os.path.join(os.environ.get('APPDATA') or os.path.join(HOME, 'AppData', 'Roaming'), 'Cursor', 'User')
     xdg = os.environ.get('XDG_CONFIG_HOME')
-    return (xdg + '/Cursor/User') if xdg and os.path.isdir(xdg + '/Cursor/User') else HOME + '/.config/Cursor/User'
+    return os.path.join(xdg, 'Cursor', 'User') if xdg and os.path.isdir(os.path.join(xdg, 'Cursor', 'User')) else os.path.join(HOME, '.config', 'Cursor', 'User')
 
 
-def cli_root(): return os.environ.get('CURSOR_CONFIG_DIR') or HOME + '/.cursor'
+def cli_root(): return os.environ.get('CURSOR_CONFIG_DIR') or os.path.join(HOME, '.cursor')
 
 
 def _ts(v):
     """Cursor writes Unix milliseconds in some versions and ISO strings in others."""
     if isinstance(v, (int, float)) and v > 0:
-        try: return dt.datetime.fromtimestamp(v / 1000 if v > 1e11 else v).isoformat()[:19]
+        try: return dt.datetime.fromtimestamp(v / 1000 if v > 1e11 else v, dt.timezone.utc).isoformat()[:19]
         except (OverflowError, OSError, ValueError): return ''
-    if isinstance(v, str) and len(v) >= 19 and v[4] == '-': return v[:19]
+    if isinstance(v, str) and len(v) >= 19 and v[4] == '-':
+        try:
+            # Normalize offset ISO strings (e.g. +02:00, Z) to UTC so all tools share one timezone
+            d = dt.datetime.fromisoformat(v.replace('Z', '+00:00'))
+            if d.tzinfo is not None: return d.astimezone(dt.timezone.utc).isoformat()[:19]
+        except ValueError: pass
+        return v[:19]
     return ''
 
 
@@ -50,13 +61,16 @@ def _new(sid, cwd=None):
 def _uri_path(u):
     if isinstance(u, dict): u = u.get('fsPath') or u.get('path') or u.get('external') or ''
     u = str(u or '')
-    return u[7:] if u.startswith('file://') else (u or None)
+    if u.startswith('file://'):
+        p = urllib.request.url2pathname(urllib.parse.urlparse(u).path)
+        return p or None
+    return u or None
 
 
 def ide_sessions(root=None):
     db = os.path.join(root or ide_root(), 'globalStorage', 'state.vscdb')
     if not os.path.isfile(db): return []
-    con = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
+    con = sqlite3.connect(_sqlite_uri(db, 'mode=ro'), uri=True)
     try:
         tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
         if 'cursorDiskKV' not in tables: return []
@@ -113,13 +127,19 @@ def _between(a, b, f):
 
 def cli_files(root=None):
     base = os.path.join(root or cli_root(), 'projects', '*', 'agent-transcripts')
-    return sorted(set(glob.glob(base + '/*.jsonl') + glob.glob(base + '/*/*.jsonl') + glob.glob(base + '/*/subagents/*.jsonl')))
+    return sorted(set(glob.glob(os.path.join(base, '*.jsonl'))
+                      + glob.glob(os.path.join(base, '*', '*.jsonl'))
+                      + glob.glob(os.path.join(base, '*', 'subagents', '*.jsonl'))))
 
 
 def _slug_dir(path):
     """projects/<slug>/agent-transcripts/...: the slug is the folder path with '/' turned into '-'. Dashes inside
     folder names make it ambiguous, so the guess is kept only when that folder exists."""
-    slug = path.split(os.sep + 'agent-transcripts' + os.sep)[0].rsplit(os.sep, 1)[-1]
+    parts = pathlib.Path(path).parts
+    if 'agent-transcripts' not in parts: return None
+    idx = parts.index('agent-transcripts')
+    if idx < 1: return None
+    slug = parts[idx - 1]
     guess = '/' + slug.replace('-', '/')
     return guess if os.path.isdir(guess) else None
 
@@ -132,10 +152,11 @@ def cli_session(path):
     s = _new(os.path.basename(path)[:-6], _slug_dir(path))
     s['subagent'] = os.path.basename(os.path.dirname(path)) == 'subagents'
     rows = []
-    for line in open(path, errors='ignore'):
-        try: d = json.loads(line)
-        except ValueError: continue
-        if isinstance(d, dict): rows.append(d)
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            try: d = json.loads(line)
+            except ValueError: continue
+            if isinstance(d, dict): rows.append(d)
     n = len(rows)
     for i, d in enumerate(rows):
         t = t0 if n < 2 or t0 == tl else _between(t0, tl, i / (n - 1))
