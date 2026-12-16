@@ -29,14 +29,15 @@ def span(h):
 def _strip(v, ms, base, phone):
     """Rows of bars on a log scale. Labels sit in their own column to the right, so the range line never crosses them."""
     W, row, top = (420, 58, 64) if phone else (880, 44, 70)
-    l, bar_w = (70, 170) if phone else (110, 430)
+    l, bar_w = (84, 170) if phone else (110, 430)  # phone: room for "Dec 26*" at 14px
     lab_x = l + bar_w + 16
     lo_all = min([0.1] + [v['months'][m]['x_range_5_95'][0] or 0.1 for m in ms])
     hi_all = max([2.0] + [max(v['months'][m]['x_base_per_day'], v['months'][m]['x_range_5_95'][1]) for m in ms])
     floor = max(min(lo_all, 0.5), 0.1); k = bar_w / math.log10(hi_all * 1.1 / floor)
     X = lambda z: l + k * math.log10(max(z, floor) / floor)
-    bm = MON[int(base[5:7]) - 1]
-    o = [f'<text x="16" y="30" font-size="{17 if phone else 22}" font-weight="700" {MONO} fill="{INK}">Time to do a month of {bm}\'s work again</text>',
+    # Full month name where there is room; the phone plate is too narrow for "September's".
+    bm = (MON if phone else FULL)[int(base[5:7]) - 1]
+    o = [f'<text x="16" y="30" font-size="{16 if phone else 22}" font-weight="700" {MONO} fill="{INK}">Time to do a month of {bm}\'s work again</text>',
          f'<text x="16" y="52" font-size="{11 if phone else 13}" {MONO} fill="{INK}">{"MULTIPLE OF " + bm.upper() + " PER DAY, LOG SCALE" if phone else "PERSON-TIME OF WORK PER DAY, AS A MULTIPLE OF " + bm.upper() + " (LOG SCALE)"}</text>']
     for i, m in enumerate(ms):
         d = v['months'][m]; y = top + i * row; x = max(d['x_base_per_day'], 0.0); last = i == len(ms) - 1
