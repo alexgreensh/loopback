@@ -8,7 +8,7 @@
       "name": "loopback",
       "source": "./",
       "description": "A private, honest year-in-review of how you work with AI agents: 26 habits, proof from your own history, and next moves.",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "author": { "name": "Alex Greenshpun", "url": "https://linkedin.com/in/alexgreensh" },
       "homepage": "https://github.com/alexgreensh/loopback",
       "license": "Apache-2.0"

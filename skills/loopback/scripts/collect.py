@@ -129,7 +129,7 @@ def _text(c):
     if isinstance(c, str): return c
     if isinstance(c, list):
         if any(isinstance(x, dict) and x.get('type') == 'tool_result' for x in c): return None
-        return ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') in ('text', 'input_text'))
+        return ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') in ('text', 'input_text', 'output_text'))
     return None
 
 def claude_like(path, tool):
@@ -174,9 +174,20 @@ def claude_like(path, tool):
     if sdk and not s.get('cloud'): s['interactive'] = False
     return s
 
+def open_text(path):
+    """Codex compresses older transcripts to .jsonl.zst; read them in memory (Python 3.14+ zstd, else the zstd tool)."""
+    if not path.endswith('.zst'): return open(path, encoding='utf-8', errors='replace')
+    import io
+    try:
+        from compression import zstd
+        return io.TextIOWrapper(zstd.open(path, 'rb'), encoding='utf-8', errors='replace')
+    except ImportError:
+        out = subprocess.run(['zstd', '-dcq', path], capture_output=True, check=True).stdout  # FileNotFoundError if no zstd: caller skips
+        return io.StringIO(out.decode('utf-8', 'replace'))
+
 def codex(path):
-    s = {'tool': 'codex', 'id': os.path.basename(path)[:-6], 'typed': [], 'actions': [], 'replies': [], 'subagent': False, 'interactive': True, 'cwd': None, 'out_tok': 0}
-    with open(path, encoding='utf-8', errors='replace') as fh:
+    s = {'tool': 'codex', 'id': os.path.basename(path).split('.jsonl')[0], 'typed': [], 'actions': [], 'replies': [], 'subagent': False, 'interactive': True, 'cwd': None, 'out_tok': 0}
+    with open_text(path) as fh:
       for line in fh:
         try: d = json.loads(line)
         except ValueError: continue
@@ -409,11 +420,13 @@ SOURCES = [
     ('Claude Code subagents', 'claude-code', os.path.join(HOME, '.claude', 'projects', '*', '*', 'subagents', '*.jsonl'), lambda p: claude_like(p, 'claude-code')),
     ('Claude Cowork', 'cowork', os.path.join(HOME, 'Library', 'Application Support', 'Claude', 'local-agent-mode-sessions', '*', '*', '*', 'audit.jsonl'), lambda p: claude_like(p, 'cowork')),
     ('Codex', 'codex', os.path.join(HOME, '.codex', 'sessions', '*', '*', '*', '*.jsonl'), codex),
+    ('Codex (compressed)', 'codex', os.path.join(HOME, '.codex', 'sessions', '*', '*', '*', '*.jsonl.zst'), codex),
+    ('Codex (archived)', 'codex', os.path.join(HOME, '.codex', 'archived_sessions', '*.jsonl*'), codex),
     ('Gemini CLI', 'gemini', os.path.join(HOME, '.gemini', 'tmp', '*', 'chats', 'session-*.json'), gemini),
     ('Factory Droid', 'droid', os.path.join(HOME, '.factory', 'sessions', '*', '*.jsonl'), droid),
     ('Cursor CLI', 'cursor', os.path.join(cursor_history.cli_root(), 'projects', '*', 'agent-transcripts', '**', '*.jsonl'), cursor_history.cli_session),
 ]
-DBS = [('Codex (older threads)', lambda: codex_db(have=[os.path.basename(p) for p in files(os.path.join(HOME, '.codex', 'sessions', '*', '*', '*', '*.jsonl'))])),
+DBS = [('Codex (older threads)', lambda: codex_db(have=[os.path.basename(p) for p in files(os.path.join(HOME, '.codex', 'sessions', '*', '*', '*', '*.jsonl*')) + files(os.path.join(HOME, '.codex', 'archived_sessions', '*.jsonl*'))])),
        ('Devin CLI', lambda: devin_db()), ('Antigravity', lambda: antigravity()), ('Cursor IDE', lambda: cursor_history.ide_sessions())]
 CLOUD_ONLY = [('Devin cloud (app.devin.ai)', os.path.join(HOME, '.local', 'share', 'devin')), ('Codex Cloud', os.path.join(HOME, '.codex')),
               ('Cowork cloud tasks', os.path.join(HOME, 'Library', 'Application Support', 'Claude')), ('Factory Droid Computers', os.path.join(HOME, '.factory'))]  # shown when the local tool is installed

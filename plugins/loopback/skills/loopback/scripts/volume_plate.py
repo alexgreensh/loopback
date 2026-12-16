@@ -42,9 +42,9 @@ def _calendar(v, ms, base):
         bh = v['months'][base].get('person_hours') or 0
         proj = d['person_hours'] / d['days_observed'] * ndays / bh if thin and bh and d.get('days_observed') else 0
         out.append(f'<div class="vc-m{" vc-last" if m == last else ""}"><div class="vc-name">{FULL[mo - 1]} {y}{"*" if thin else ""}</div>'
-                   f'<div class="vc-head"><b>{"~" if thin else ""}{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume{", projected" if thin else ""}</span></div>'
+                   f'<div class="vc-head"><b>{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume{", projected" if thin else ""}</span></div>'
                    f'<div class="vc-grid">{"".join(cells)}</div>'
-                   + (f'<div class="vc-proj"><b>Projected</b> for all of {FULL[mo - 1]}: {E(bm)}\'s work in about <b>{E(span(d["hours_to_match_base"]))}</b>, '
+                   + (f'<div class="vc-proj"><b>Projected</b> for all of {FULL[mo - 1]}: {E(bm)}\'s work in <b>{E(span(d["hours_to_match_base"]))}</b>, '
                       f'if the pace of the first {d["days_observed"]} days holds</div>' if thin and proj else '')
                    + '</div>')
     # Same hand as the report's other plates: mono title over an upper-case mono subtitle, ink hatch for filled days,
@@ -117,7 +117,10 @@ def _where_hours(v):
             + (f'; for a typical session the highest guess was {spread:.0f}x the lowest' if spread else '') + '. '
             'Sampled sessions are grouped by size, and each group\'s hours are scaled up by how much agent activity the '
             'whole month had in it, so a month is never ranked by which sessions happened to be picked. '
-            'Nobody timed a real person, so the hours are a rough size: compare months with each other, '
+            + (f'Then {v["real_pace"]["source"].split(";")[0]}: at that pace every month came out about '
+               f'{min(v["real_pace"]["factors_by_kind"].values()):.1f} to {max(v["real_pace"]["factors_by_kind"].values()):.1f} times bigger, '
+               'code more than writing, and each month was scaled by its own mix of work. ' if v.get('real_pace') else '')
+            + 'Nobody timed a real person, so the hours are a rough size: compare months with each other, '
             'since every month is measured with the same ruler, rather than reading any one total as exact.')
 
 
@@ -151,9 +154,16 @@ def section(work):
                 + ''.join(f'<i style="width:{pc}%;background:{c}"></i>' for _, pc, c in segs) + '</div><div class="vmix-k">'
                 + ''.join(f'<span><i style="background:{c}"></i>{pc:.0f}% {E(w)}</span>' for w, pc, c in segs)
                 + f'</div><div class="vmix-n">{week:.0f}% came from big single jobs, a workweek or more each for a person</div></div>')
-    notes = [f'<b>Measured in:</b> hours a skilled person would need without AI, estimated by a model. Nobody timed a person.',
+    lt = v['months'][ms[-1]].get('team_fte'); bt = v['months'][ms[0]].get('team_fte')
+    notes = [('<b>Measured in:</b> hours a professional would need without AI, at real-world pace (reviews, rewrites, sign-off), estimated by a model.'
+              if v.get('real_pace') else '<b>Measured in:</b> hours a skilled person would need without AI, estimated by a model. Nobody timed a person.'),
+             (f'<b>As a team:</b> {E(bm)}\'s work equals about {bt} people working full time; {E(lmn)}\'s, about {lt}.' if lt and bt else ''),
              (f'<b>Give or take:</b> about {wid * 100:.0f}% on a typical month (it is a sample).' if wid else ''),
              '<b>Volume, not quality:</b> it says how much got done, never that it was good.']
+    rb = [(m, v['months'][m].get('rebuilt', 0)) for m in ms if v['months'][m].get('rebuilt')]
+    if rb:
+        notes.append('<b>Rebuilt from memory:</b> Claude Code had deleted ' + ', '.join(f'{n:,} {calendar.month_name[int(m[5:])]} sessions' for m, n in rb)
+                     + '. They are scored from Total Recall\'s summaries, then cut by 26%: in a test, summaries scored that much higher than the full transcripts of the same sessions.')
     cap = (key + mixh + '<ul class="vnote">' + ''.join(f'<li>{n}</li>' for n in notes if n) + '</ul>'
            f'<details class="vhow"><summary>How the hours are made</summary><p>{E(_where_hours(v))}</p></details>')
     css = ('<style>.vk{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:14px 0 4px}.vk span{display:flex;align-items:center;gap:7px}'
@@ -167,8 +177,8 @@ def section(work):
     box = ''
     if per:
         q = quality_beside(work, base)
-        box = (f'<div class="memory"><div class="mbig">Each hour of your attention carried about {per:.0f} hours of person-work.</div>'
-               f'<p>In {E(lmn)}: the hours a skilled person without AI would need for what got done, divided by the hours you spent steering.'
+        box = (f'<div class="memory"><div class="mbig">Each hour of your attention carried {per:.0f} hours of person-work.</div>'
+               f'<p>In {E(lmn)}: the hours a professional without AI would need at real-world pace for what got done, divided by the hours you spent steering.'
                + (f' {E(q)}' if q else '') + '</p><p><b>A model\'s estimate, not a stopwatch.</b> Nobody timed a person; '
                'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are made is under the chart.</p></div>')
     return (f'<h2>How much work got done</h2>{box}<figure class="plate">{_calendar(v, ms, base)}{css}<div class="vlegend">{cap}</div></figure>')

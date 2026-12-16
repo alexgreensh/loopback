@@ -20,6 +20,8 @@ E = html.escape
 # Words that grade the person instead of showing them. A first tester read a page of these as flattery and trusted it less.
 PRAISE = re.compile(r"\b(near[- ]perfect|perfect(ly)?|flawless(ly)?|impressive(ly)?|amazing|remarkabl[ey]|excellent|outstanding|incredibl[ey]|exceptional(ly)?|stellar|brilliant(ly)?|superb|masterful|world[- ]class|best[- ]in[- ]class|elite)\b", re.I)
 
+DASH = ' stroke-dasharray="4 4"'  # outside the f-string: a backslash inside one is a syntax error before Python 3.12
+
 def J(work, name, need=True):
     p = os.path.join(work, name)
     if not os.path.exists(p):
@@ -389,7 +391,7 @@ def bars(m, months, title, sub, unit='', thin=None, phone=False):
         if v is None: continue
         few = thin and months[i] in thin
         h = max(2, v * k); fill = 'none' if few else (TAPE if i == last else 'url(#hatchLight)')  # striped bars; a thin month is an empty outline
-        o.append(f'<rect x="{x:.0f}" y="{base - h:.0f}" width="{bw:.0f}" height="{h:.0f}" fill="{fill}" stroke="{INK}" stroke-width="{2 if i == last else 1.5}" filter="url(#rough2)"{" stroke-dasharray=\"4 4\"" if few else ""}/>')
+        o.append(f'<rect x="{x:.0f}" y="{base - h:.0f}" width="{bw:.0f}" height="{h:.0f}" fill="{fill}" stroke="{INK}" stroke-width="{2 if i == last else 1.5}" filter="url(#rough2)"{DASH if few else ""}/>')
         txt = f'{v:,.0f}' if v >= 100 else (f'{v:.1f}' if v % 1 else f'{v:.0f}')
         if phone and i not in (last, first_i): continue
         o.append(f'<text x="{x + bw / 2:.0f}" y="{base - h - 10:.0f}" text-anchor="middle" font-size="{19 if i == last else 15}" font-weight="{700 if i == last else 500}" {MONO} fill="{INK}">{txt}{unit}</text>')
