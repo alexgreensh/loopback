@@ -12,7 +12,7 @@ true rate can be estimated in both directions. Set "ok" on every line, then run 
 Repos come from the folders your agent sessions ran in (plus any --repos), never from a blind scan of your disk.
 --ci reads GitHub Actions history with `gh run list` (read-only; it never starts a run).
 """
-import argparse, collections, datetime as dt, json, os, random, re, subprocess, sys
+import argparse, calendar, collections, datetime as dt, json, os, random, re, subprocess, sys
 
 CORR = re.compile(r"^(no[,.! ]|nope|wrong|that'?s (not|wrong)|not what i|you (missed|forgot|didn'?t)|why did you|stop\b|undo|revert that|"
                   r"still (broken|wrong|not)|doesn'?t work|didn'?t work|try again)", re.I)
@@ -21,29 +21,59 @@ PAD = re.compile(r'^(docs?|chore|ci|build|release|bump|record|report|log|wip|sty
                  r'\b(status|integration|handover|unit|session|progress) (log|report|notes?)\b', re.I)
 REVERT = re.compile(r'^revert\b', re.I)
 TEST = re.compile(r'(^|/)(tests?|__tests__|spec|specs)/|(^|/)test_[^/]+\.py$|_test\.(py|go|rb)$|\.(test|spec)\.[jt]sx?$|Tests?\.(swift|kt|java|cs)$', re.I)
+VENDOR = re.compile(r'(^|/)(node_modules|vendor)/', re.I)
+EMAIL_RE = re.compile(r'[\w.+-]+@[\w.-]+')
 AGENT_EMAILS = {'noreply@anthropic.com'}
+
+def is_test(path): return bool(TEST.search(path)) and not VENDOR.search(path)
+
+def is_mine(ae, co, emails, agents_mine=False):
+    # Agent-authored commits (cloud Claude commits as noreply@anthropic.com) count in repos where the user writes
+    # most of the human commits, so a solo user's agents count but teammates' agents in a shared repo do not.
+    ae = ae.lower(); cos = set(EMAIL_RE.findall(co.lower()))
+    if ae in emails or cos & emails: return True
+    # An agent commit that names another human as co-author is that person's work.
+    return agents_mine and ae in AGENT_EMAILS and not (cos - AGENT_EMAILS)
+
+
+def user_leads(repo, since, until, emails):
+    # True when the user wrote at least half of the repo's human (non-agent) commits in the window, or it has none.
+    out = run(['git', '-C', repo, 'log', '--all', '--no-merges', f'--since={since}', f'--until={until}', '--format=%ae'], timeout=300)
+    human = [e.lower() for e in out.split() if e.lower() not in AGENT_EMAILS]
+    return not human or sum(e in emails for e in human) * 2 >= len(human)
+
+def month_end(mo):
+    y, m = int(mo[:4]), int(mo[5:7])
+    return f'{mo}-{calendar.monthrange(y, m)[1]:02d}T23:59:59'
 
 def q(d): return f'{d[:4]}-Q{(int(d[5:7]) - 1) // 3 + 1}'
 
 def run(cmd, cwd=None, timeout=120):
-    try: return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout).stdout
+    try: return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout).stdout
     except Exception: return ''
 
 def months_between(a, b):
-    y, m = int(a[:4]), int(a[5:7]); out = []
-    while f'{y}-{m:02d}' <= b[:7]:
+    if not a or not b or len(a) < 7 or len(b) < 7: return []
+    try:
+        y, m = int(a[:4]), int(a[5:7])
+        ey, em = int(b[:4]), int(b[5:7])
+    except ValueError: return []
+    if not (1 <= m <= 12 and 1 <= em <= 12): return []
+    out = []
+    while (y, m) <= (ey, em):
         out.append(f'{y}-{m:02d}'); m += 1
         if m == 13: y, m = y + 1, 1
     return out
 
 def prior_verdicts(work, name):
     """Verdicts already given in an earlier run, keyed by item. Re-running must never throw away hand-reading."""
-    path, old = f'{work}/handcheck/{name}.jsonl', {}
+    path, old = os.path.join(work, 'handcheck', f'{name}.jsonl'), {}
     if os.path.exists(path):
-        for l in open(path):
-            try: o = json.loads(l)
-            except ValueError: continue
-            if o.get('ok') is not None: old[(o.get('id'), o.get('text'))] = o['ok']
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for l in f:
+                try: o = json.loads(l)
+                except ValueError: continue
+                if o.get('ok') is not None: old[(o.get('id'), o.get('text'))] = o['ok']
     return old
 
 def handcheck_items(name, labelled, unlabelled, work, per=25, per_unl=40):
@@ -63,21 +93,23 @@ def write_handcheck(path, items):
     # Keep answers already given, so a rerun never wipes a finished hand check.
     done = {}
     if os.path.exists(path):
-        for l in open(path):
-            try: x = json.loads(l); done[(x.get('id'), x.get('text'))] = x.get('ok')
-            except ValueError: pass
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for l in f:
+                try: x = json.loads(l); done[(x.get('id'), x.get('text'))] = x.get('ok')
+                except ValueError: pass
     for it in items:
         if done.get((it.get('id'), it.get('text'))) is not None: it['ok'] = done[(it.get('id'), it.get('text'))]
-    with open(path, 'w') as f:
+    with open(path, 'w', encoding='utf-8') as f:
         for it in items: f.write(json.dumps(it) + '\n')
 
-HARNESS = re.compile(r'^(/private)?/var/folders/|^/tmp/|pytest-of-|/T/tmp|/\.?cache/', re.I)  # same rule as collect.py
+HARNESS = re.compile(r'^(/private)?/var/folders/|^/tmp/|pytest-of-|[/\\]T[/\\]tmp|[/\\]\.?cache[/\\]', re.I)  # same rule as collect.py
 
 def load_sessions(work):
     out, bad = [], 0
-    for l in open(work + '/sessions.jsonl'):
-        try: out.append(json.loads(l))
-        except ValueError: bad += 1
+    with open(os.path.join(work, 'sessions.jsonl'), encoding='utf-8', errors='replace') as f:
+        for l in f:
+            try: out.append(json.loads(l))
+            except ValueError: bad += 1
     if bad: print(f'Note: skipped {bad} unreadable lines in sessions.jsonl.')
     return out
 
@@ -107,7 +139,8 @@ _ROOT = {}
 SKIP_DIRS = {'scratchpad', 'images', 'tmp', 'temp', 'test', 'tests', 'rust', 'memory', 'stubs', 'docs', 'data', 'Prompts', 'projects', 'Projects', 'PROJECTS', 'Desktop', 'Documents', 'Downloads', 'src', 'code', 'repos', 'work', 'scripts', 'tmp'}
 def _remote_name(gitdir):
     """Repo name from its origin URL, so worktrees, clones and plugin copies of one repo count once."""
-    try: cfg = open(os.path.join(gitdir, 'config')).read()
+    try:
+        with open(os.path.join(gitdir, 'config'), encoding='utf-8', errors='replace') as f: cfg = f.read()
     except OSError: return None
     m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*(\S+)', cfg)
     return re.sub(r'\.git$', '', m.group(1).rstrip('/')).rsplit('/', 1)[-1].rsplit(':', 1)[-1] if m else None
@@ -117,19 +150,27 @@ def project_of(cwd):
     None for home, hidden and catch-all folders."""
     if not cwd or '[...]' in cwd: return None  # a path cut short when stored; can't tell its project
     if cwd in _ROOT: return _ROOT[cwd]
-    home, d, out = os.path.expanduser('~'), cwd.rstrip('/'), None
-    while d and d != home and d != '/':
-        g = d + '/.git'
+    home, norm_cwd = os.path.normpath(os.path.expanduser('~')), os.path.normpath(cwd)
+    home_nc = os.path.normcase(home)
+    d, out = norm_cwd, None
+    while d and os.path.normcase(d) != home_nc:
+        g = os.path.join(d, '.git')
         if os.path.isfile(g):  # a worktree points at its main repo
-            try: g = open(g).read().split('gitdir:', 1)[1].strip().split('/worktrees/')[0]
+            try:
+                with open(g, encoding='utf-8', errors='replace') as f:
+                    raw = f.read().split('gitdir:', 1)[1].strip()
+                g = re.split(r'[/\\]worktrees(?:[/\\]|$)', raw, maxsplit=1)[0]
+                g = os.path.normpath(os.path.join(d, g)) if not os.path.isabs(g) else os.path.normpath(g)
             except (OSError, IndexError): g = ''
         if os.path.isdir(g):
             rn = _remote_name(g); nm = rn or os.path.basename(d)
             out = None if nm.startswith(('.', '_')) else (nm, bool(rn)); break
-        d = os.path.dirname(d)
+        parent = os.path.dirname(d)
+        if parent == d: break
+        d = parent
     if out is None:
-        b = os.path.basename(cwd.rstrip('/'))
-        out = None if cwd.rstrip('/') == home or b in SKIP_DIRS or len(b) < 3 or b.startswith(('.', '_')) or '[...]' in cwd else (b, False)
+        b = os.path.basename(norm_cwd)
+        out = None if os.path.normcase(norm_cwd) == home_nc or b in SKIP_DIRS or len(b) < 3 or b.startswith(('.', '_')) or '[...]' in cwd else (b, False)
     _ROOT[cwd] = out; return out
 
 def universal(work, months):
@@ -154,7 +195,8 @@ def universal(work, months):
         if r['subagent']: k['subagent_sessions'] += 1; continue  # runs inside a session; not a session of its own
         for a, b in spans: day_ev[a.date()] += [(a, 1), (b, -1)]
         k['sessions'] += 1
-        k['skill_uses'] += sum(a[1].startswith(('Skill:', 'slash:')) for a in r['actions'])
+        # Claude Projects and Custom GPTs count as saved reuse alongside skills and slash commands.
+        k['skill_uses'] += sum(a[1].startswith(('Skill:', 'slash:')) for a in r['actions']) + int(bool(r.get('project')))
         if not mine: k['system_started'] += 1; k['hands_off'] += 1; continue  # automation and template prompts are not the person typing
         for t, x in r['typed']:
             k['typed'] += 1; hit = bool(CORR.match(x)); k['corr_label'] += hit
@@ -175,8 +217,9 @@ def universal(work, months):
         if mo in m and len(L) >= 5: L.sort(); m[mo]['busy'] = L[int(len(L) * .9)]
     per_day = collections.Counter()
     for r in sess:
-        if r['month'] in m and not (r.get('harness') or HARNESS.search(r.get('cwd') or '')): per_day[r['start'][:10]] += 1
-    for d, n in per_day.items(): m[d[:7]]['busiest_day'] = max(m[d[:7]].get('busiest_day', 0), n)
+        if r['month'] in m and not r.get('noise') and not (r.get('harness') or HARNESS.search(r.get('cwd') or '')): per_day[r['start'][:10]] += 1
+    for d, n in per_day.items():
+        if d[:7] in m: m[d[:7]]['busiest_day'] = max(m[d[:7]].get('busiest_day', 0), n)
     for mo in m:
         m[mo]['att_hours'] = round(_union_hours(att[mo]), 1); m[mo]['agent_hours'] = round(m[mo]['agent_sec'] / 3600, 1)
         m[mo]['days'] = len(days[mo])
@@ -189,15 +232,17 @@ def repos_from_sessions(work, extra):
         if not c or not os.path.isdir(c): continue
         common = run(['git', '-C', c, 'rev-parse', '--path-format=absolute', '--git-common-dir']).strip()
         if not common: continue
-        top = os.path.dirname(common) if common.endswith('/.git') else common
+        norm_common = os.path.normpath(common)
+        top = os.path.dirname(norm_common) if os.path.basename(norm_common) == '.git' else norm_common
         if top not in seen and os.path.isdir(top): seen.add(top); out.append(top)
     return sorted(out)
 
 def git_metrics(work, months, emails, repos):
-    since, until = months[0] + '-01', months[-1] + '-31T23:59:59'
+    since, until = months[0] + '-01', month_end(months[-1])
     m = {mo: collections.Counter() for mo in months}; seen = set()
     lab, unl = collections.defaultdict(list), collections.defaultdict(list)
     for repo in repos:
+        lead = user_leads(repo, since, until, emails)
         log = run(['git', '-C', repo, 'log', '--all', '--no-merges', f'--since={since}', f'--until={until}', '--name-only',
                    '--format=@@%H\t%ae\t%aI\t%s\t%(trailers:key=Co-authored-by,valueonly,separator=;)'], timeout=300)
         cur = None
@@ -208,41 +253,40 @@ def git_metrics(work, months, emails, repos):
                     if PAD.search(s): k['padding'] += 1
                     else:
                         k['work'] += 1; k['revert'] += bool(REVERT.match(s)); f = bool(FIX.match(s)); k['fix_label'] += f
-                        k['fix_label_with_test'] += f and any(TEST.search(x) for x in cur['files'])
+                        k['fix_label_with_test'] += f and any(is_test(x) for x in cur['files'])
                         (lab if f else unl)[qu].append({'id': cur['h'][:10], 'text': s[:200]})
                 if line == '@@END': break
                 h, ae, ad, s, co = (line[2:].split('\t') + [''] * 5)[:5]
-                mine = ae.lower() in emails or ae.lower() in AGENT_EMAILS or any(e in co.lower() for e in emails)
-                cur = {'h': h, 'mo': ad[:7], 's': s, 'files': []} if mine else None
+                cur = {'h': h, 'mo': ad[:7], 's': s, 'files': []} if is_mine(ae, co, emails, lead) else None
             elif cur is not None and line.strip(): cur['files'].append(line.strip())
         for mo in months:  # test files in the tree at each month end
-            rev = run(['git', '-C', repo, 'rev-list', '-1', f'--before={mo}-28T23:59:59', 'HEAD']).strip()
-            if rev: m[mo]['test_files'] += sum(1 for f in run(['git', '-C', repo, 'ls-tree', '-r', '--name-only', rev]).splitlines() if TEST.search(f))
+            rev = run(['git', '-C', repo, 'rev-list', '-1', f'--before={month_end(mo)}', 'HEAD']).strip()
+            if rev: m[mo]['test_files'] += sum(1 for f in run(['git', '-C', repo, 'ls-tree', '-r', '--name-only', rev]).splitlines() if is_test(f))
     return m, handcheck_items('fixes', lab, unl, work)
 
 def default_refs(repo):
     # Local main plus origin's copy, so merges done on GitHub and merges done locally both count.
     head = run(['git', '-C', repo, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).strip()
-    names = [head.split('/', 1)[1]] if head else ['main', 'master']
+    names = [head.split('/', 1)[-1]] if head else ['main', 'master']
     return [r for n in names for r in (n, 'origin/' + n) if run(['git', '-C', repo, 'rev-parse', '--verify', '-q', r]).strip()]
 
 def landed_metrics(months, emails, repos):
     # One landed change = one first-parent commit on main: a merge, a squash, or a direct push.
     # Squash merges get new hashes, so this never compares against branch commits.
-    since, until = months[0] + '-01', months[-1] + '-31T23:59:59'
+    since, until = months[0] + '-01', month_end(months[-1])
     m = {mo: collections.Counter() for mo in months}; seen = set(); used = 0
     for repo in repos:
         refs = default_refs(repo)
         if not refs: continue
-        used += 1
+        used += 1; lead = user_leads(repo, since, until, emails)
         log = run(['git', '-C', repo, 'log', *refs, '--first-parent', f'--since={since}', f'--until={until}',
                    '--format=%H\t%P\t%ae\t%aI\t%s\t%(trailers:key=Co-authored-by,valueonly,separator=;)'], timeout=300)
         for line in log.splitlines():
             h, par, ae, ad, s, co = (line.split('\t') + [''] * 6)[:6]
             if h in seen or ad[:7] not in m: continue
             seen.add(h); merge = len(par.split()) > 1
-            mine = ae.lower() in emails or ae.lower() in AGENT_EMAILS or any(e in co.lower() for e in emails)
-            if not (mine or merge) or (not merge and PAD.search(s)): continue
+            mine = is_mine(ae, co, emails, lead)
+            if not mine or (not merge and PAD.search(s)): continue
             m[ad[:7]]['merge' if merge else 'direct'] += 1
     return m, used
 
@@ -262,7 +306,13 @@ def release_metrics(months, repos):
     return {mo: by_mo.get(mo, 0) for mo in months}, dict(by_prod.most_common())
 
 def ci_metrics(months, repos):
-    if 'Logged in' not in run(['gh', 'auth', 'status'], timeout=30) + run(['gh', 'auth', 'status'], timeout=30): return None
+    # gh auth status writes "Logged in..." to stderr on standard gh versions, so check both streams.
+    try:
+        st = subprocess.run(['gh', 'auth', 'status'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+        logged_in = st.returncode == 0 or 'Logged in' in (st.stdout + st.stderr)
+    except Exception:
+        logged_in = False
+    if not logged_in: return None
     m = {mo: collections.Counter() for mo in months}; used = []
     for repo in repos:
         url = run(['git', '-C', repo, 'remote', 'get-url', 'origin']).strip()
@@ -281,8 +331,14 @@ def series(m, f): return {mo: f(v) for mo, v in m.items()}
 def ratio(a, b, scale=1): return (round(scale * a / b, 2) if b else None)
 
 def build(a):
-    meta = json.load(open(a.work + '/meta.json')) if os.path.exists(a.work + '/meta.json') else {}
-    months = months_between(meta.get('since', a.since), meta.get('until', a.until))
+    meta_path = os.path.join(a.work, 'meta.json')
+    if os.path.exists(meta_path):
+        with open(meta_path, encoding='utf-8') as f: meta = json.load(f)
+    else:
+        meta = {}
+    months = months_between(meta.get('since') or a.since, meta.get('until') or a.until)
+    if not months:
+        sys.exit('No months in window (0 sessions matched). Check --since/--until or re-run collect.py extract.')
     u, hc_corr = universal(a.work, months)
     P = {'window': [months[0], months[-1]], 'months': months, 'metrics': {}, 'notes': [],
          'harness_sessions': sum(v['harness'] for v in u.values()), 'model_calls': sum(v['model_calls'] for v in u.values()), 'system_started': sum(v['system_started'] for v in u.values())}
@@ -308,11 +364,13 @@ def build(a):
         extra={'busiest_day': series(u, lambda v: v.get('busiest_day'))})
     add('parallel', 'Sessions working at the same time, on a typical day', 'context',
         series(u, lambda v: v['parallel'] if v['active_days'] >= 5 else None), None, source='session logs, median of each day\'s peak')
-    add('reuse', 'Saved skills and commands used per 100 messages', 'habit', series(u, lambda v: ratio(v['skill_uses'], v['typed'], 100)), 'up', source='session logs')
+    add('reuse', 'Saved skills, projects and commands used per 100 messages', 'habit', series(u, lambda v: ratio(v['skill_uses'], v['typed'], 100)), 'up', source='session logs')
     add('corrections', 'Messages telling an agent it got something wrong, per 100', 'quality', series(u, lambda v: ratio(v['corr_label'], v['typed'], 100)), 'down',
         label_based=True, source='your messages, matched by phrases like "no," and "that\'s wrong"')
-    os.makedirs(a.work + '/handcheck', exist_ok=True)
-    write_handcheck(a.work + '/handcheck/corrections.jsonl', hc_corr)
+    hc_dir = os.path.join(a.work, 'handcheck')
+    os.makedirs(hc_dir, exist_ok=True)
+    write_handcheck(os.path.join(hc_dir, 'corrections.jsonl'), hc_corr)
+    if not hc_corr: P['metrics']['corrections']['handcheck'] = 'n/a'
     if a.role in ('dev', 'both'):
         emails = {e.lower() for e in a.email or []} | {x.strip().lower() for x in [run(['git', 'config', '--global', 'user.email'])] if x.strip()}
         repos = repos_from_sessions(a.work, a.repos)
@@ -337,26 +395,40 @@ def build(a):
                 source=f'git, main branch of {lused} repos: merges, squashes and direct pushes, reports and version bumps left out',
                 extra={'merges': series(lm, lambda v: v['merge'])})
             P['fix_share_raw'] = series(g, lambda v: ratio(v['fix_label'], v['work'], 100))  # never charted as quality (guard G3)
-            write_handcheck(a.work + '/handcheck/fixes.jsonl', hc_fix)
+            write_handcheck(os.path.join(hc_dir, 'fixes.jsonl'), hc_fix)
+            if not hc_fix: P['metrics']['fix_with_test']['handcheck'] = 'n/a'
             if a.ci:
                 c = ci_metrics(months, repos)
                 if c: add('ci_failed', 'Automated checks that failed', 'quality', series(c[0], lambda v: ratio(v['failure'], v['success'] + v['failure'], 100)), 'down', '%',
                           source=f'GitHub Actions on the main branch, {len(c[1])} repos')
                 else: P['notes'].append('Skipped CI: gh is not signed in. Run `gh auth login` and add --ci to include failed checks.')
         elif not repos: P['notes'].append('No git repos found in the folders your sessions ran in. Pass --repos to add some.')
-    json.dump(P, open(a.work + '/proof.json', 'w'), indent=1)
-    hc = [f for f in os.listdir(a.work + '/handcheck')]
+    with open(os.path.join(a.work, 'proof.json'), 'w', encoding='utf-8') as f: json.dump(P, f, indent=1)
+    hc = [fn for k, fn in (('corrections', 'corrections.jsonl'), ('fix_with_test', 'fixes.jsonl'))
+          if k in P['metrics'] and P['metrics'][k]['handcheck'] == 'missing']
     print(f'proof.json written ({len(P["metrics"])} metrics, {months[0]} to {months[-1]}).')
-    print(f'Hand-check needed before the report: {", ".join(hc)} in {a.work}/handcheck/. Set "ok" on every line, then run --apply-handcheck.')
+    if hc:
+        print(f'Hand-check needed before the report: {", ".join(hc)} in {hc_dir}. Set "ok" on every line, then run --apply-handcheck.')
     for n in P['notes']: print('Note:', n)
 
 def apply(a):
-    P = json.load(open(a.work + '/proof.json'))
+    proof_path = os.path.join(a.work, 'proof.json')
+    with open(proof_path, encoding='utf-8') as f: P = json.load(f)
     for key, fn in (('corrections', 'corrections.jsonl'), ('fix_with_test', 'fixes.jsonl')):
         if key not in P['metrics']: continue
-        path = f'{a.work}/handcheck/{fn}'; items = [json.loads(l) for l in open(path)] if os.path.exists(path) else []
+        path = os.path.join(a.work, 'handcheck', fn)
+        if os.path.exists(path):
+            with open(path, encoding='utf-8', errors='replace') as f: items = [json.loads(l) for l in f if l.strip()]
+        else:
+            items = []
         M = P['metrics'][key]
-        if not items or any(i.get('ok') is None for i in items):
+        base_vals = M.get('raw_values', M['values'])
+        if not items:
+            # Empty hand-check with no positive values (e.g. no work commits or typed messages) is n/a, not a blocker.
+            if not any(v for v in base_vals.values() if v):
+                M['handcheck'] = 'n/a'; print(f'{key}: no items to hand-check (n/a)'); continue
+            M['handcheck'] = 'missing'; print(f'{key}: hand-check file is empty or missing at {path}'); continue
+        if any(i.get('ok') is None for i in items):
             M['handcheck'] = 'missing'; print(f'{key}: {sum(i.get("ok") is None for i in items)} items still unread in {path}'); continue
         by = collections.defaultdict(lambda: collections.Counter())
         for i in items: by[i['quarter']][(i['kind'], bool(i['ok']))] += 1
@@ -370,25 +442,35 @@ def apply(a):
         if key == 'fix_with_test':
             M['handcheck'] = 'failed' if bad else 'passed'
             mr = [r for r in miss.values() if r is not None]
+            P['notes'] = [n for n in P['notes'] if not n.startswith('Commit titles drifted:')]
             if mr and max(mr) - min(mr) >= 0.2:  # the 1-in-8 trap: fixes stopped being titled "fix"
                 lo, hi = min(miss, key=lambda k: miss[k] if miss[k] is not None else 9), max(miss, key=lambda k: miss[k] or 0)
                 P['notes'].append(f'Commit titles drifted: fixes written without the word "fix" went from {round(100 * miss[lo])}% of untitled commits in {lo} '
                                   f'to {round(100 * miss[hi])}% in {hi}. Counting fixes by title would mislead, so the report never shows a fix count.')
             if bad: M['why_dropped'] = f'Commit titles marked as fixes were real fixes less than 80% of the time in {", ".join(sorted(bad))}.'
+            else: M.pop('why_dropped', None)
         else:
-            # corrections: estimate the true rate from precision and miss rate per quarter
+            # corrections: estimate the true rate from raw_values (idempotent) and precision/miss rate per quarter
             if bad or drift:
                 M['handcheck'] = 'adjusted'
                 est = {}
-                for mo, v in M['values'].items():
+                for mo, v in base_vals.items():
+                    if v is None: est[mo] = None; continue
                     qu = q(mo); p, r = prec.get(qu), miss.get(qu)
-                    if v is None or p is None or r is None: est[mo] = None; continue
-                    lab = v / 100; est[mo] = round(100 * (p * lab + r * (1 - lab)), 2)
-                M['raw_values'] = M['values']; M['values'] = est
+                    lab = v / 100
+                    # When lab == 0, p * lab == 0 regardless of precision; same for r * (1 - lab) when lab == 1.
+                    if p is None and lab == 0: p = 0.0
+                    if r is None and lab == 1: r = 0.0
+                    if p is None or r is None: est[mo] = None; continue
+                    est[mo] = round(100 * (p * lab + r * (1 - lab)), 2)
+                M['raw_values'] = base_vals; M['values'] = est
                 M['why_adjusted'] = 'The phrase match missed or mis-caught corrections, so the chart shows the hand-checked estimate.'
-            else: M['handcheck'] = 'passed'
+            else:
+                M['handcheck'] = 'passed'
+                if 'raw_values' in M: M['values'] = M.pop('raw_values')
+                M.pop('why_adjusted', None)
         print(f'{key}: hand-check {M["handcheck"]}')
-    json.dump(P, open(a.work + '/proof.json', 'w'), indent=1)
+    with open(proof_path, 'w', encoding='utf-8') as f: json.dump(P, f, indent=1)
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -396,7 +478,7 @@ if __name__ == '__main__':
     ap.add_argument('--email', action='append'); ap.add_argument('--repos', action='append'); ap.add_argument('--ci', action='store_true')
     ap.add_argument('--since'); ap.add_argument('--until'); ap.add_argument('--apply-handcheck', action='store_true')
     a = ap.parse_args()
-    if not os.path.exists(a.work + '/sessions.jsonl'): sys.exit(f'No sessions.jsonl in {a.work}. Run collect.py extract --out {a.work} first.')
-    if not a.apply_handcheck and not os.path.exists(a.work + '/meta.json') and not (a.since and a.until):
+    if not os.path.exists(os.path.join(a.work, 'sessions.jsonl')): sys.exit(f'No sessions.jsonl in {a.work}. Run collect.py extract --out {a.work} first.')
+    if not a.apply_handcheck and not os.path.exists(os.path.join(a.work, 'meta.json')) and not (a.since and a.until):
         sys.exit('No window known. Run collect.py extract (it writes meta.json) or pass --since and --until.')
     apply(a) if a.apply_handcheck else build(a)
