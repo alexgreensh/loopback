@@ -115,6 +115,8 @@ def _where_hours(v):
             'such as about 5 hours for a simple web page and 2 to 3 days for a written-up scan of 20 sources. '
             'Each session got five separate guesses and the middle one counts'
             + (f'; for a typical session the highest guess was {spread:.0f}x the lowest' if spread else '') + '. '
+            'Sampled sessions are grouped by size, and each group\'s hours are scaled up by how much agent activity the '
+            'whole month had in it, so a month is never ranked by which sessions happened to be picked. '
             'Nobody timed a real person, so the hours are a rough size: compare months with each other, '
             'since every month is measured with the same ruler, rather than reading any one total as exact.')
 

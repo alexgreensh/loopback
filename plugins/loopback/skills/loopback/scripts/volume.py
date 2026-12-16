@@ -5,7 +5,8 @@ Method follows Anthropic's "Evidence from scaling agents" (Dec 2026, Figures 6 a
 have a model estimate the person-time of each session's work five times in separate calls, take the median, and add
 up the month. Differences from theirs, on purpose:
   * Sampling is stratified by session size (agent actions), so a few huge sessions don't swing a month by luck,
-    and every month gets a bootstrap range, not just a point.
+    and each stratum is scaled by its total size (hours per action in the sample times all its actions), not by
+    head count. Every month gets a bootstrap range, not just a point.
   * Each session is labeled software, knowledge, operations or conversation, because many people use agents for
     research, writing and analysis, not code. Knowledge work counts in full.
   * Work this session handed to helper agents is counted in the helpers' own sessions, never twice.
@@ -74,8 +75,12 @@ def eligible(r):
     return r['month'] and not (r.get('harness') or is_harness(r.get('cwd'))) and not r.get('noise')
 
 
+def session_size(r):
+    return len(r['actions']) + (r.get('n_replies') or 0)
+
+
 def stratum(r):
-    n = len(r['actions']) + (r.get('n_replies') or 0)
+    n = session_size(r)
     return next(i for i, (a, b) in enumerate(STRATA) if a <= n <= b)
 
 
@@ -254,6 +259,12 @@ def aggregate(a):
     est = {s: statistics.median(v) for s, v in reads.items() if len(v) >= need}
     kind = {s: collections.Counter(kinds[s]).most_common(1)[0][0] for s in est}
     recs = load(a.work); el = [r for r in recs if eligible(r)]
+    # Each stratum is scaled by size, not by head count: hours per unit of size in the sample times the stratum's
+    # total size. Within a stratum sessions still differ a lot (151 messages or 5,000), and the estimates rise with
+    # size, so a plain mean let one month's sample of smaller sessions read as less work than a busier month had.
+    size = {f"{r['tool']}:{r['id']}": session_size(r) for r in el}
+    stratum_size = collections.Counter()
+    for r in el: stratum_size[(r['month'], str(stratum(r)))] += session_size(r)
     first = min(dt.date.fromisoformat(r['start'][:10]) for r in el); last = max(dt.date.fromisoformat(r['start'][:10]) for r in el)
     plan = S['plan']; months = sorted(plan)
     groups = collections.defaultdict(list)
@@ -266,7 +277,10 @@ def aggregate(a):
         tot = 0.0
         for h, p in plan[mo].items():
             g = pick[(mo, h)] if pick else groups.get((mo, str(h)), [])
-            if g: tot += p['population'] * sum((val or est)[s] for s in g) / len(g)  # stratum mean times stratum size
+            if not g: continue
+            hours = sum((val or est)[s] for s in g); sampled = sum(size.get(s, 0) for s in g)
+            whole = stratum_size[(mo, str(h))]
+            tot += whole * hours / sampled if sampled and whole else p['population'] * hours / len(g)
         return tot
 
     def cal_days(mo): return calendar.monthrange(*map(int, mo.split('-')))[1]
