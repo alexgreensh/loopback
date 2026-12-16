@@ -42,9 +42,10 @@ def _calendar(v, ms, base):
         bh = v['months'][base].get('person_hours') or 0
         proj = d['person_hours'] / d['days_observed'] * ndays / bh if thin and bh and d.get('days_observed') else 0
         out.append(f'<div class="vc-m{" vc-last" if m == last else ""}"><div class="vc-name">{FULL[mo - 1]} {y}{"*" if thin else ""}</div>'
-                   f'<div class="vc-head"><b>{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume</span></div>'
+                   f'<div class="vc-head"><b>{"~" if thin else ""}{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume{", projected" if thin else ""}</span></div>'
                    f'<div class="vc-grid">{"".join(cells)}</div>'
-                   + (f'<div class="vc-proj">On pace for <b>{proj:.1f}x</b> {E(bm)}\'s whole month by month end</div>' if thin and proj else '')
+                   + (f'<div class="vc-proj"><b>Projected</b> for all of {FULL[mo - 1]}: {E(bm)}\'s work in about <b>{E(span(d["hours_to_match_base"]))}</b>, '
+                      f'if the pace of the first {d["days_observed"]} days holds</div>' if thin and proj else '')
                    + '</div>')
     # Same hand as the report's other plates: mono title over an upper-case mono subtitle, ink hatch for filled days,
     # thin line for empty ones, yellow tape only on the latest month. No card around it.
@@ -139,7 +140,7 @@ def section(work):
     part = any(v['months'][m]['days_observed'] < 20 for m in ms)
     key = (f'<div class="vk"><span><i class="vk1"></i>a day of work needed</span><span><i class="vk0"></i>rest of the month</span>'
            f'<span><b>{lx:.1f}x volume</b> = that month did {lx:.1f} times {E(bm)}\'s work per day</span>'
-           + ('<span><b>*</b> = month not over yet; its days use the pace so far</span>' if part else '') + '</div>')
+           + ('<span><b>*</b> = month not over yet; its days are a projection from its pace so far</span>' if part else '') + '</div>')
     cols = ['var(--ink)', '#e0a800', '#9a968c', '#cbc7bd']
     segs = [(KIND_WORD.get(k, k), pc, cols[i % 4]) for i, (k, pc) in enumerate(mix) if pc >= 1]
     mixh = ''
