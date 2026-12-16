@@ -10,6 +10,7 @@ E = html.escape
 INK, TAPE = '#1f1f1c', '#ffe866'
 MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
 MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 KIND_WORD = {'software': 'software', 'knowledge': 'research, writing and analysis', 'operations': 'operations and admin', 'conversation': 'quick questions'}
 
 
@@ -61,7 +62,7 @@ def section(work):
     lm = v['months'][ms[-1]]; mix = sorted(lm['share_by_kind'].items(), key=lambda t: -t[1])
     mixs = ', '.join(f'{KIND_WORD.get(k, k)} {p:.0f}%' for k, p in mix if p >= 1)
     week = lm['share_by_length'].get('a workweek or more', 0)
-    per = lm.get('person_hours_per_your_hour'); bm = MON[int(base[5:7]) - 1]; lmn = MON[int(ms[-1][5:7]) - 1]
+    per = lm.get('person_hours_per_your_hour'); bm = FULL[int(base[5:7]) - 1]; lmn = FULL[int(ms[-1][5:7]) - 1]
     cap = (f'How long a skilled person without AI would need for what your agents delivered, estimated per session by a model '
            f'(median of five readings, {v.get("sessions_estimated", 0):,} sampled sessions) and added up per day. Each row: how long that '
            f'month\'s agents took to do a whole month of {bm}\'s work, its multiple of {bm}\'s daily pace, and the 5-95% range. '
