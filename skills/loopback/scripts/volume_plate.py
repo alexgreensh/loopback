@@ -54,6 +54,44 @@ def _strip(v, ms, base, phone):
     return f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Time each month needed to do a month of {bm}\'s work" class="plate-svg">{"".join(o)}</svg>'
 
 
+def _span_label(ms):
+    a, b = FULL[int(ms[0][5:7]) - 1], FULL[int(ms[-1][5:7]) - 1]
+    return a if a == b else f'{a} to {b}'
+
+
+def quality_beside(work, base):
+    """One sentence that sets quality next to the volume, never as proof of it (G8).
+
+    Uses only measures that are not label-based or that passed the hand check, and compares
+    the first three months with data (from the base month on) with the last three, so one
+    thin month (a 50% failure rate on two CI runs) cannot carry the claim. Says so plainly
+    when quality got worse."""
+    p = os.path.join(work, 'proof.json')
+    if not os.path.exists(p): return ''
+    m = json.load(open(p, encoding='utf-8')).get('metrics', {})
+    parts, moves = [], []
+    for key in ('ci_failed', 'corrections'):
+        x = m.get(key)
+        if not x or x.get('handcheck') == 'failed': continue
+        pts = [(mo, val) for mo, val in sorted(x.get('values', {}).items()) if mo >= base and val is not None]
+        if len(pts) < 6: continue
+        e, l = pts[:3], pts[-3:]
+        ev, lv = sum(v for _, v in e) / 3, sum(v for _, v in l) / 3
+        rel = (lv - ev) / ev if ev else 0
+        move = 0 if abs(rel) < 0.15 else (1 if (lv < ev) == (x.get('better') == 'down') else -1)
+        moves.append(move)
+        if key == 'ci_failed':
+            verb = 'fell' if lv < ev else 'rose'
+            parts.append(f'failed automated checks {"held at about " + format(lv, ".0f") + "%" if move == 0 else verb + " from " + format(ev, ".0f") + "% (" + _span_label([a for a, _ in e]) + ") to " + format(lv, ".0f") + "% (" + _span_label([a for a, _ in l]) + ")"}')
+        else:
+            n = max(1, round(100 / lv)) if lv else 0
+            parts.append(f'you corrected your agents {"about as often as before" if move == 0 else ("less often" if move > 0 else "more often")}, about 1 message in {n}' if n else '')
+    parts = [x for x in parts if x]
+    if not parts: return ''
+    lead = 'And it didn\'t get sloppier: ' if min(moves) >= 0 else ('Quality moved both ways: ' if max(moves) > 0 else 'Watch the quality, though: ')
+    return lead + ', and '.join(parts) + '.'
+
+
 def section(work):
     v = load(work)
     if not v or not v.get('months'): return ''
@@ -61,7 +99,7 @@ def section(work):
     ms = [m for m in sorted(v['months']) if not v['months'][m].get('incomplete') and v['months'][m]['estimated'] >= 10]
     if len(ms) < 2 or base not in ms: return ''
     lm = v['months'][ms[-1]]; mix = sorted(lm['share_by_kind'].items(), key=lambda t: -t[1])
-    mixs = ', '.join(f'{KIND_WORD.get(k, k)} {p:.0f}%' for k, p in mix if p >= 1)
+    mixs = '; '.join(f'{p:.0f}% {KIND_WORD.get(k, k)}' for k, p in mix if p >= 1)  # ';' because kind names hold commas
     week = lm['share_by_length'].get('a workweek or more', 0)
     per = lm.get('person_hours_per_your_hour'); bm = FULL[int(base[5:7]) - 1]; lmn = FULL[int(ms[-1][5:7]) - 1]
     bd = v['months'][base].get('calendar_days', 30)
@@ -70,10 +108,15 @@ def section(work):
            f'how many times faster that is, and the 5-95% range. To compare months, each session\'s work is sized one way: '
            f'the hours a skilled person would need for it without AI, estimated by a model (median of five readings, '
            f'{v.get("sessions_estimated", 0):,} sampled sessions). '
-           + (f'In {lmn} the work was {mixs}; ' if mixs else f'In {lmn}, ')
-           + f'{week:.0f}% of it would take a person a workweek or more.'
-           + (f' Each hour of your attention carried about {per:.0f} hours of person-work.' if per else '')
+           + (f'What the work was in {lmn}: {mixs}. ' if mixs else '')
+           + f'Big jobs: {week:.0f}% of it came from single tasks that would each take a person a workweek or more.'
            + (' * = a part month.' if any(v['months'][m]['days_observed'] < 20 for m in ms) else '')
            + ' This is volume, not quality: it says how much got done, never that it was good.')
-    return (f'<h2>How much work got done</h2><figure class="plate"><div class="dsk">{_strip(v, ms, base, False)}</div>'
+    box = ''
+    if per:
+        q = quality_beside(work, base)
+        box = (f'<div class="memory"><div class="mbig">Each hour of your attention carried about {per:.0f} hours of person-work.</div>'
+               f'<p>In {E(lmn)}: the hours a skilled person without AI would need for what got done, divided by the hours you spent steering.'
+               + (f' {E(q)}' if q else '') + '</p></div>')
+    return (f'<h2>How much work got done</h2>{box}<figure class="plate"><div class="dsk">{_strip(v, ms, base, False)}</div>'
             f'<div class="mob">{_strip(v, ms, base, True)}</div><figcaption>{E(cap)}</figcaption></figure>')
