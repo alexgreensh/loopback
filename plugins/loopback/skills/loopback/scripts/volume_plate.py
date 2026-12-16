@@ -38,9 +38,14 @@ def _calendar(v, ms, base):
             f = max(0.0, min(1.0, need - k))
             cells.append(f'<i class="vc-day" style="--f:{f:.3f}"></i>')
         thin = d['days_observed'] < 20
+        # A month still running: the days figure already uses its pace so far; also say where the month lands if that pace holds.
+        bh = v['months'][base].get('person_hours') or 0
+        proj = d['person_hours'] / d['days_observed'] * ndays / bh if thin and bh and d.get('days_observed') else 0
         out.append(f'<div class="vc-m{" vc-last" if m == last else ""}"><div class="vc-name">{FULL[mo - 1]} {y}{"*" if thin else ""}</div>'
                    f'<div class="vc-head"><b>{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume</span></div>'
-                   f'<div class="vc-grid">{"".join(cells)}</div></div>')
+                   f'<div class="vc-grid">{"".join(cells)}</div>'
+                   + (f'<div class="vc-proj">On pace for <b>{proj:.1f}x</b> {E(bm)}\'s whole month by month end</div>' if thin and proj else '')
+                   + '</div>')
     css = ('<style>.vc-wrap{background:#fff;border:1.8px solid var(--ink);border-radius:18px;padding:22px 22px 18px}'
            '.vc-title{font:700 22px/1.2 "JetBrains Mono",ui-monospace,monospace;margin:0 0 18px}'
            '.vc{display:grid;grid-template-columns:repeat(4,1fr);gap:26px 22px}'
@@ -49,7 +54,7 @@ def _calendar(v, ms, base):
            '.vc-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}'
            '.vc-grid i{display:block;aspect-ratio:1.5}.vc-day{background:linear-gradient(90deg,var(--ink) calc(var(--f)*100%),#efece5 0)}'
            '.vc-last .vc-day{background:linear-gradient(90deg,#e0a800 calc(var(--f)*100%),#efece5 0)}'
-           '.vc-last .vc-head b{background:var(--tape);padding:0 4px}'
+           '.vc-last .vc-head b{background:var(--tape);padding:0 4px}.vc-proj{font-size:13px;margin-top:7px}'
            
            '@media(max-width:700px){.vc{grid-template-columns:repeat(2,1fr);gap:20px 14px}.vc-head b{font-size:17px}.vc-wrap{padding:16px 14px}}</style>')
     return (f'{css}<div class="vc-wrap" role="img" aria-label="Time each month needed to do a month of {bm}\'s work">'
@@ -129,7 +134,7 @@ def section(work):
     part = any(v['months'][m]['days_observed'] < 20 for m in ms)
     key = (f'<div class="vk"><span><i class="vk1"></i>a day of work needed</span><span><i class="vk0"></i>rest of the month</span>'
            f'<span><b>{lx:.1f}x volume</b> = that month did {lx:.1f} times {E(bm)}\'s work per day</span>'
-           + ('<span><b>*</b> = month not over yet</span>' if part else '') + '</div>')
+           + ('<span><b>*</b> = month not over yet; its days use the pace so far</span>' if part else '') + '</div>')
     cols = ['var(--ink)', '#e0a800', '#9a968c', '#cbc7bd']
     segs = [(KIND_WORD.get(k, k), pc, cols[i % 4]) for i, (k, pc) in enumerate(mix) if pc >= 1]
     mixh = ''
