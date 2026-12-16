@@ -36,7 +36,7 @@ def _calendar(v, ms, base):
         cells = ['<i class="vc-pad"></i>'] * lead
         for k in range(ndays):
             f = max(0.0, min(1.0, need - k))
-            cells.append(f'<i class="vc-day" style="--f:{f:.3f}"></i>')
+            cells.append(f'<i class="vc-day{" on" if f > 0 else ""}" style="--f:{f:.3f}"></i>')
         thin = d['days_observed'] < 20
         # A month still running: the days figure already uses its pace so far; also say where the month lands if that pace holds.
         bh = v['months'][base].get('person_hours') or 0
@@ -46,19 +46,24 @@ def _calendar(v, ms, base):
                    f'<div class="vc-grid">{"".join(cells)}</div>'
                    + (f'<div class="vc-proj">On pace for <b>{proj:.1f}x</b> {E(bm)}\'s whole month by month end</div>' if thin and proj else '')
                    + '</div>')
-    css = ('<style>.vc-wrap{background:#fff;border:1.8px solid var(--ink);border-radius:18px;padding:22px 22px 18px}'
-           '.vc-title{font:700 22px/1.2 "JetBrains Mono",ui-monospace,monospace;margin:0 0 18px}'
-           '.vc{display:grid;grid-template-columns:repeat(4,1fr);gap:26px 22px}'
-           '.vc-name{font-size:15px;opacity:.75}.vc-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin:2px 0 8px}'
-           '.vc-head b{font-size:21px}.vc-head span{font-size:13px;opacity:.75;white-space:nowrap}'
-           '.vc-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}'
-           '.vc-grid i{display:block;aspect-ratio:1.5}.vc-day{background:linear-gradient(90deg,var(--ink) calc(var(--f)*100%),#efece5 0)}'
-           '.vc-last .vc-day{background:linear-gradient(90deg,#e0a800 calc(var(--f)*100%),#efece5 0)}'
-           '.vc-last .vc-head b{background:var(--tape);padding:0 4px}.vc-proj{font-size:13px;margin-top:7px}'
-           
-           '@media(max-width:700px){.vc{grid-template-columns:repeat(2,1fr);gap:20px 14px}.vc-head b{font-size:17px}.vc-wrap{padding:16px 14px}}</style>')
+    # Same hand as the report's other plates: mono title over an upper-case mono subtitle, ink hatch for filled days,
+    # thin line for empty ones, yellow tape only on the latest month. No card around it.
+    css = ('<style>.vc-wrap{margin:8px 0 4px}'
+           '.vc-title{font-weight:700;font-size:22px;line-height:1.2;margin:0}'
+           '.vc-sub{font:13px/1.4 "JetBrains Mono",ui-monospace,monospace;text-transform:uppercase;margin:4px 0 20px}'
+           '.vc{display:grid;grid-template-columns:repeat(4,1fr);gap:28px 24px}'
+           '.vc-name{font:13px "JetBrains Mono",ui-monospace,monospace;text-transform:uppercase;opacity:.7}'
+           '.vc-head{display:flex;flex-direction:column;margin:2px 0 8px}'
+           '.vc-head b{font:700 21px "JetBrains Mono",ui-monospace,monospace;white-space:nowrap;align-self:flex-start}.vc-head span{font:12px "JetBrains Mono",ui-monospace,monospace;white-space:nowrap}'
+           '.vc-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}.vc-grid i{display:block;aspect-ratio:1.4;border-radius:2px}'
+           '.vc-day{border:1px solid var(--line);background:#fff}'
+           '.vc-day.on{border:1.4px solid var(--ink);background:repeating-linear-gradient(135deg,var(--ink) 0 1.4px,transparent 1.4px 5px) 0 0/calc(var(--f)*100%) 100% no-repeat,#fff}'
+           '.vc-last .vc-day.on{background:repeating-linear-gradient(135deg,var(--ink) 0 1.4px,transparent 1.4px 5px) 0 0/calc(var(--f)*100%) 100% no-repeat,linear-gradient(var(--tape),var(--tape)) 0 0/calc(var(--f)*100%) 100% no-repeat,#fff}'
+           '.vc-last .vc-head b{background:var(--tape);padding:0 5px;border-radius:3px}.vc-proj{font:12px "JetBrains Mono",ui-monospace,monospace;margin-top:8px}'
+           '@media(max-width:700px){.vc{grid-template-columns:repeat(2,1fr);gap:22px 16px}.vc-head b{font-size:18px}}</style>')
     return (f'{css}<div class="vc-wrap" role="img" aria-label="Time each month needed to do a month of {bm}\'s work">'
-            f'<div class="vc-title">Time to match {bm}\'s volume of work</div><div class="vc">{"".join(out)}</div></div>')
+            f'<div class="vc-title">Time to match {bm}\'s volume of work</div>'
+            f'<div class="vc-sub">Days each month needed to do {bm}\'s work</div><div class="vc">{"".join(out)}</div></div>')
 
 
 def _span_label(ms):
@@ -149,7 +154,7 @@ def section(work):
     cap = (key + mixh + '<ul class="vnote">' + ''.join(f'<li>{n}</li>' for n in notes if n) + '</ul>'
            f'<details class="vhow"><summary>How the hours are made</summary><p>{E(_where_hours(v))}</p></details>')
     css = ('<style>.vk{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:14px 0 4px}.vk span{display:flex;align-items:center;gap:7px}'
-           '.vk i{width:18px;height:12px;display:inline-block}.vk1{background:var(--ink)}.vk0{background:#efece5}'
+           '.vk i{width:18px;height:12px;display:inline-block}.vk1{border:1.4px solid var(--ink);background:repeating-linear-gradient(135deg,var(--ink) 0 1.4px,transparent 1.4px 5px),#fff}.vk0{border:1px solid var(--line);background:#fff}'
            '.vmix{margin:16px 0 6px}.vmix-t{font-weight:600;font-size:15px;margin-bottom:6px}'
            '.vbar{display:flex;height:16px;border:1.5px solid var(--ink);border-radius:4px;overflow:hidden}.vbar i{display:block}'
            '.vmix-k{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin-top:6px}.vmix-k span{display:flex;align-items:center;gap:6px}'
