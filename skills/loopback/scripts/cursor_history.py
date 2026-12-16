@@ -11,7 +11,7 @@ Two places, both on this machine:
 Cursor publishes no schema for either, so every field is read defensively: a format change drops a field,
 never invents one. The IDE database is opened read-only (mode=ro), because Cursor may be running.
 """
-import datetime as dt, glob, json, os, re, sqlite3, sys, urllib.request
+import datetime as dt, glob, json, os, pathlib, re, sqlite3, sys, urllib.parse, urllib.request
 
 HOME = os.path.expanduser('~')
 QUERY_TAG = re.compile(r'</?(user_query|user_info|attached_files|additional_data|system_reminder)>', re.I)
@@ -37,7 +37,13 @@ def _ts(v):
     if isinstance(v, (int, float)) and v > 0:
         try: return dt.datetime.fromtimestamp(v / 1000 if v > 1e11 else v, dt.timezone.utc).isoformat()[:19]
         except (OverflowError, OSError, ValueError): return ''
-    if isinstance(v, str) and len(v) >= 19 and v[4] == '-': return v[:19]
+    if isinstance(v, str) and len(v) >= 19 and v[4] == '-':
+        try:
+            # Normalize offset ISO strings (e.g. +02:00, Z) to UTC so all tools share one timezone
+            d = dt.datetime.fromisoformat(v.replace('Z', '+00:00'))
+            if d.tzinfo is not None: return d.astimezone(dt.timezone.utc).isoformat()[:19]
+        except ValueError: pass
+        return v[:19]
     return ''
 
 
@@ -55,7 +61,10 @@ def _new(sid, cwd=None):
 def _uri_path(u):
     if isinstance(u, dict): u = u.get('fsPath') or u.get('path') or u.get('external') or ''
     u = str(u or '')
-    return u[7:] if u.startswith('file://') else (u or None)
+    if u.startswith('file://'):
+        p = urllib.request.url2pathname(urllib.parse.urlparse(u).path)
+        return p or None
+    return u or None
 
 
 def ide_sessions(root=None):
@@ -126,7 +135,11 @@ def cli_files(root=None):
 def _slug_dir(path):
     """projects/<slug>/agent-transcripts/...: the slug is the folder path with '/' turned into '-'. Dashes inside
     folder names make it ambiguous, so the guess is kept only when that folder exists."""
-    slug = path.split(os.sep + 'agent-transcripts' + os.sep)[0].rsplit(os.sep, 1)[-1]
+    parts = pathlib.Path(path).parts
+    if 'agent-transcripts' not in parts: return None
+    idx = parts.index('agent-transcripts')
+    if idx < 1: return None
+    slug = parts[idx - 1]
     guess = '/' + slug.replace('-', '/')
     return guess if os.path.isdir(guess) else None
 
