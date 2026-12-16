@@ -1,10 +1,9 @@
 """Report section for work volume in person-time (volume.json from volume.py).
 
-One row per month: how long that month's agents took to get through the base month's whole volume, with the
-multiple and its 5-95% range. Drawn as a strip like Figure 8 of Anthropic's "Evidence from scaling agents", with a
-log-scale bar so a 3x and a 200x year both read. Kind of work is shown beside it, so knowledge work is visible.
+One small calendar per month: how long that month's agents took to get through the base month's whole volume, with
+the multiple and its 5-95% range. Drawn like Figure 8 of Anthropic's "Evidence from scaling agents". Kind of work is shown beside it, so knowledge work is visible.
 """
-import html, json, math, os
+import calendar, datetime as dt, html, json, os
 
 E = html.escape
 INK, TAPE = '#1f1f1c', '#ffe866'
@@ -26,32 +25,35 @@ def span(h):
     return f'{h / 24:.0f} days' if h >= 240 else f'{h / 24:.1f} days'
 
 
-def _strip(v, ms, base, phone):
-    """Rows of bars on a log scale. Labels sit in their own column to the right, so the range line never crosses them."""
-    W, row, top = (420, 58, 64) if phone else (880, 44, 70)
-    l, bar_w = (84, 170) if phone else (110, 430)  # phone: room for "Dec 26*" at 14px
-    lab_x = l + bar_w + 16
-    lo_all = min([0.1] + [v['months'][m]['x_range_5_95'][0] or 0.1 for m in ms])
-    hi_all = max([2.0] + [max(v['months'][m]['x_base_per_day'], v['months'][m]['x_range_5_95'][1]) for m in ms])
-    floor = max(min(lo_all, 0.5), 0.1); k = bar_w / math.log10(hi_all * 1.1 / floor)
-    X = lambda z: l + k * math.log10(max(z, floor) / floor)
-    # Full month name where there is room; the phone plate is too narrow for "September's".
-    bm = (MON if phone else FULL)[int(base[5:7]) - 1]
-    o = [f'<text x="16" y="30" font-size="{16 if phone else 22}" font-weight="700" {MONO} fill="{INK}">Time to do a month of {bm}\'s work again</text>',
-         f'<text x="16" y="52" font-size="{11 if phone else 13}" {MONO} fill="{INK}">{"BAR: TIMES FASTER THAN " + bm.upper() + ", LOG SCALE" if phone else "BAR: HOW MANY TIMES FASTER THAN " + bm.upper() + " (LOG SCALE)"}</text>']
-    for i, m in enumerate(ms):
-        d = v['months'][m]; y = top + i * row; x = max(d['x_base_per_day'], 0.0); last = i == len(ms) - 1
-        lo, hi = d['x_range_5_95']; thin = d['days_observed'] < 20
-        o.append(f'<text x="16" y="{y + 22}" font-size="{14 if phone else 16}" {MONO} fill="{INK}">{MON[int(m[5:7]) - 1]} {m[2:4]}{"*" if thin else ""}</text>')
-        o.append(f'<rect x="{l}" y="{y + 6}" width="{max(3, X(x) - l):.0f}" height="24" fill="{TAPE if last else "url(#hatchLight)"}" stroke="{INK}" stroke-width="{2 if last else 1.4}" filter="url(#rough2)"/>')
-        if hi > lo: o.append(f'<line x1="{X(lo):.0f}" y1="{y + 18}" x2="{X(hi):.0f}" y2="{y + 18}" stroke="{INK}" stroke-width="1.2"/>')
-        t1, t2 = span(d['hours_to_match_base']), f'{x:.1f}x ({lo:.1f}-{hi:.1f}x)'
-        if phone:
-            o.append(f'<text x="{l}" y="{y + 46}" font-size="13" font-weight="{700 if last else 500}" {MONO} fill="{INK}">{t1} · {t2}</text>')
-        else:
-            o.append(f'<text x="{lab_x}" y="{y + 23}" font-size="{16 if last else 14}" font-weight="{700 if last else 500}" {MONO} fill="{INK}">{t1} · {t2}</text>')
-    H = top + len(ms) * row + 16
-    return f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Time each month needed to do a month of {bm}\'s work" class="plate-svg">{"".join(o)}</svg>'
+def _calendar(v, ms, base):
+    """One small calendar per month: the days that month needed to get through the base month's work are filled in,
+    the rest of the month stays blank (Figure 8's form). Plain HTML grid, so it reflows from 4 months a row to 2."""
+    bm = FULL[int(base[5:7]) - 1]; last = ms[-1]; out = []
+    for m in ms:
+        d = v['months'][m]; y, mo = int(m[:4]), int(m[5:7])
+        ndays = calendar.monthrange(y, mo)[1]; lead = (dt.date(y, mo, 1).weekday() + 1) % 7  # weeks start on Sunday
+        need = d['hours_to_match_base'] / 24; x = d['x_base_per_day']
+        cells = ['<i class="vc-pad"></i>'] * lead
+        for k in range(ndays):
+            f = max(0.0, min(1.0, need - k))
+            cells.append(f'<i class="vc-day" style="--f:{f:.3f}"></i>')
+        thin = d['days_observed'] < 20
+        out.append(f'<div class="vc-m{" vc-last" if m == last else ""}"><div class="vc-name">{FULL[mo - 1]} {y}{"*" if thin else ""}</div>'
+                   f'<div class="vc-head"><b>{E(span(d["hours_to_match_base"]))}</b><span>{x:.1f}x volume</span></div>'
+                   f'<div class="vc-grid">{"".join(cells)}</div></div>')
+    css = ('<style>.vc-wrap{background:#fff;border:1.8px solid var(--ink);border-radius:18px;padding:22px 22px 18px}'
+           '.vc-title{font:700 22px/1.2 "JetBrains Mono",ui-monospace,monospace;margin:0 0 18px}'
+           '.vc{display:grid;grid-template-columns:repeat(4,1fr);gap:26px 22px}'
+           '.vc-name{font-size:15px;opacity:.75}.vc-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin:2px 0 8px}'
+           '.vc-head b{font-size:21px}.vc-head span{font-size:13px;opacity:.75;white-space:nowrap}'
+           '.vc-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}'
+           '.vc-grid i{display:block;aspect-ratio:1.5}.vc-day{background:linear-gradient(90deg,var(--ink) calc(var(--f)*100%),#efece5 0)}'
+           '.vc-last .vc-day{background:linear-gradient(90deg,#e0a800 calc(var(--f)*100%),#efece5 0)}'
+           '.vc-last .vc-head b{background:var(--tape);padding:0 4px}'
+           
+           '@media(max-width:700px){.vc{grid-template-columns:repeat(2,1fr);gap:20px 14px}.vc-head b{font-size:17px}.vc-wrap{padding:16px 14px}}</style>')
+    return (f'{css}<div class="vc-wrap" role="img" aria-label="Time each month needed to do a month of {bm}\'s work">'
+            f'<div class="vc-title">Time to match {bm}\'s volume of work</div><div class="vc">{"".join(out)}</div></div>')
 
 
 def _span_label(ms):
@@ -118,8 +120,14 @@ def section(work):
     per = lm.get('person_hours_per_your_hour'); bm = FULL[int(base[5:7]) - 1]; lmn = FULL[int(ms[-1][5:7]) - 1]
     bd = v['months'][base].get('calendar_days', 30)
     # The person-hours are only the ruler that makes months comparable; the chart itself is days to repeat the base month.
-    cap = (f'{bm} took you {bd} days of work with your agents. Each row: how many days that month needed to get the same amount of work done, '
-           f'how many times faster that is, and the 5-95% range. To compare months, each session\'s work is sized one way: '
+    # One honest sentence on sampling error instead of a range on every month (people read ranges as clutter).
+    wid = sorted((v['months'][m]['x_range_5_95'][1] - v['months'][m]['x_range_5_95'][0]) / 2 / v['months'][m]['x_base_per_day']
+                 for m in ms if m != base and v['months'][m]['x_base_per_day'])
+    wid = wid[len(wid) // 2] if wid else 0
+    cap = (f'{bm} took you {bd} days of work with your agents. Each calendar: the days that month needed to get the same amount of work done, '
+           f'and how many times {bm}\'s volume per day that is. '
+           + (f'These are middle estimates from a sample; a typical month could be about {wid * 100:.0f}% higher or lower. ' if wid else '')
+           + f'To compare months, each session\'s work is sized one way: '
            f'the hours a skilled person would need for it without AI. ' + _where_hours(v) + ' '
            + (f'What the work was in {lmn}: {mixs}. ' if mixs else '')
            + f'Big jobs: {week:.0f}% of it came from single tasks that would each take a person a workweek or more.'
@@ -132,5 +140,4 @@ def section(work):
                f'<p>In {E(lmn)}: the hours a skilled person without AI would need for what got done, divided by the hours you spent steering.'
                + (f' {E(q)}' if q else '') + '</p><p><b>A model\'s estimate, not a stopwatch.</b> Nobody timed a person; '
                'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are made is under the chart.</p></div>')
-    return (f'<h2>How much work got done</h2>{box}<figure class="plate"><div class="dsk">{_strip(v, ms, base, False)}</div>'
-            f'<div class="mob">{_strip(v, ms, base, True)}</div><figcaption>{E(cap)}</figcaption></figure>')
+    return (f'<h2>How much work got done</h2>{box}<figure class="plate">{_calendar(v, ms, base)}<figcaption>{E(cap)}</figcaption></figure>')
