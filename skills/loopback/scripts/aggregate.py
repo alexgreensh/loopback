@@ -10,7 +10,7 @@ Scores: strict = applied / (applied + missed). System-aware also counts a miss m
 handed that check to their system) as applied. Declined habits are reported, never scored. A habit needs 5 eligible
 episodes overall and 8 per period before it is called a strength, a weakness, or a trend (guard G6).
 """
-import argparse, collections, glob, json, os, random, re, sys
+import argparse, collections, datetime, glob, json, os, random, re, sys
 
 GROUPS = [
     ('intent', 'Intent', 'What you want, and what\'s off limits', ['T01', 'T02', 'T05']),
@@ -34,75 +34,90 @@ def _packet_ids(work, batch):
     """Session ids from a packet's `=== SESSION tool:id` header lines, in order. Falls back to every packet file
     when that batch's own packet is missing (a rescore packet may cover sessions from several original batches)."""
     # Headers read "tool:id" but scorers write the bare id, so compare and store bare ids only.
-    heads = lambda f: [h.split(':', 1)[-1] for h in re.findall(r'^=== SESSION (\S+) start ', open(f, errors='ignore').read(), re.M)]
-    p = f'{work}/packets/{batch}.md'
+    def heads(path):
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return [h.split(':', 1)[-1] for h in re.findall(r'^=== SESSION (\S+) start ', fh.read(), re.M)]
+    p = os.path.join(work, 'packets', f'{batch}.md')
     if os.path.exists(p): return heads(p)
     out = []
-    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
-        if not f.endswith('batch-unscored.md'): out += heads(f)
+    for f in sorted(glob.glob(os.path.join(work, 'packets', 'batch-*.md'))):
+        if os.path.basename(f) != 'batch-unscored.md': out += heads(f)
     return out
 
-def load(work):
+def load(work, write=True):
     """Read scores/*.jsonl. First repairs garbled session ids (guard G12): a score's `s` is kept when it matches a
     packet header id exactly, expanded when it is the unique 6+ char prefix of one, and mapped when its first or
     last 12 chars (24+ char id) match exactly one header that has no episode yet in that batch. Anything else moves
-    to quarantine-bad-ids.jsonl; nothing is guessed."""
+    to quarantine-bad-ids.jsonl; nothing is guessed. When write=False, reads without mutating any files."""
     eps, seen_ids, all_heads = [], set(), []
     n_exact = n_rep = n_quar = 0
-    qpath = work + '/quarantine-bad-ids.jsonl'  # append: lines quarantined by an earlier run are already gone from scores/
-    kept_q = set(open(qpath).read().splitlines()) if os.path.exists(qpath) else set()
-    quar = open(qpath, 'a')
-    for f in sorted(glob.glob(work + '/scores/*.jsonl')):
-        heads = _packet_ids(work, os.path.basename(f)[:-6])
-        all_heads += heads
-        have, out_lines = set(), []  # have: header ids that already hold an episode in this batch
-        for n, line in enumerate(open(f), 1):
-            line = line.strip()
-            if not line: continue
-            try: e = json.loads(line)
-            except ValueError: sys.exit(f'{f} line {n} is not valid JSON. Ask that scorer to rewrite the line, then rerun.')
-            if not isinstance(e.get('t'), dict) or not e.get('date'): sys.exit(f'{f} line {n} lacks "t" or "date". Rescore that batch.')
-            raw = str(e.get('s') or ''); s = raw.split(':', 1)[-1]  # a scorer may keep the "tool:" prefix
-            to = s if (s in heads or not heads) else None
-            if to is None and len(s) >= 6:
-                cand = [h for h in heads if h.startswith(s)]
-                if len(cand) == 1: to = cand[0]
-            if to is None and len(s) >= 24:
-                cand = [h for h in heads if h not in have and (h[:12] == s[:12] or h[-12:] == s[-12:])]
-                if len(cand) == 1: to = cand[0]
-            if to is None:
-                n_quar += 1
-                if line not in kept_q: quar.write(line + '\n')
-                continue
-            s = raw  # so the ep rewrite below sees what the scorer actually wrote
-            if to != s:
-                n_rep += 1; e['s'] = to
-                if str(e.get('ep', '')).startswith(s): e['ep'] = to + str(e['ep'])[len(s):]
-            else: n_exact += 1
-            have.add(to); seen_ids.add(to); eps.append(e); out_lines.append(json.dumps(e, ensure_ascii=False))
-        open(f, 'w').write('\n'.join(out_lines) + ('\n' if out_lines else ''))
-    quar.close()
+    qpath = os.path.join(work, 'quarantine-bad-ids.jsonl')  # append: lines quarantined by an earlier run are already gone from scores/
+    kept_q = set()
+    if write and os.path.exists(qpath):
+        with open(qpath, encoding='utf-8', errors='replace') as fh: kept_q = set(fh.read().splitlines())
+    quar = open(qpath, 'a', encoding='utf-8') if write else None
+    try:
+        for f in sorted(glob.glob(os.path.join(work, 'scores', '*.jsonl'))):
+            heads = _packet_ids(work, os.path.basename(f)[:-6])
+            all_heads += heads
+            have, out_lines = set(), []  # have: header ids that already hold an episode in this batch
+            with open(f, encoding='utf-8', errors='replace') as fh:
+                lines = list(fh)
+            for n, line in enumerate(lines, 1):
+                line = line.strip()
+                if not line: continue
+                try: e = json.loads(line)
+                except ValueError: sys.exit(f'{f} line {n} is not valid JSON. Ask that scorer to rewrite the line, then rerun.')
+                if not isinstance(e.get('t'), dict) or not e.get('date'): sys.exit(f'{f} line {n} lacks "t" or "date". Rescore that batch.')
+                raw = str(e.get('s') or ''); s = raw.split(':', 1)[-1]  # a scorer may keep the "tool:" prefix
+                to = s if (s in heads or not heads) else None
+                if to is None and len(s) >= 6:
+                    cand = [h for h in heads if h.startswith(s)]
+                    if len(cand) == 1: to = cand[0]
+                if to is None and len(s) >= 24:
+                    cand = [h for h in heads if h not in have and (h[:12] == s[:12] or h[-12:] == s[-12:])]
+                    if len(cand) == 1: to = cand[0]
+                if to is None:
+                    n_quar += 1
+                    if quar and line not in kept_q: quar.write(line + '\n')
+                    continue
+                s = raw  # so the ep rewrite below sees what the scorer actually wrote
+                if to != s:
+                    n_rep += 1; e['s'] = to
+                    if str(e.get('ep', '')).startswith(s): e['ep'] = to + str(e['ep'])[len(s):]
+                else: n_exact += 1
+                have.add(to); seen_ids.add(to); eps.append(e); out_lines.append(json.dumps(e, ensure_ascii=False))
+            if write:
+                with open(f, 'w', encoding='utf-8') as fh: fh.write('\n'.join(out_lines) + ('\n' if out_lines else ''))
+    finally:
+        if quar: quar.close()
     all_heads = list(dict.fromkeys(all_heads))  # batch-unscored.md re-lists sessions still missing an episode
     unscored = [h for h in all_heads if h not in seen_ids]
-    open(work + '/packets/unscored-ids.txt', 'w').write('\n'.join(unscored) + ('\n' if unscored else ''))
-    print(f'ids: {n_exact} exact, {n_rep} repaired, {n_quar} quarantined; '
-          f'{len(unscored)} of {len(all_heads)} packet sessions have no episode (listed in {work}/packets/unscored-ids.txt)')
-    if not eps: sys.exit(f'No scored episodes in {work}/scores/. Run the scoring step first.')
+    if write:
+        upath = os.path.join(work, 'packets', 'unscored-ids.txt')
+        os.makedirs(os.path.dirname(upath), exist_ok=True)
+        with open(upath, 'w', encoding='utf-8') as fh: fh.write('\n'.join(unscored) + ('\n' if unscored else ''))
+        print(f'ids: {n_exact} exact, {n_rep} repaired, {n_quar} quarantined; '
+              f'{len(unscored)} of {len(all_heads)} packet sessions have no episode (listed in {upath})')
+    if not eps: sys.exit(f'No scored episodes in {os.path.join(work, "scores")}. Run the scoring step first.')
     return eps
 
 def unscored_packet(work):
     """Copy the packet blocks of the sessions in packets/unscored-ids.txt into packets/batch-unscored.md, so a
     scorer can pick up just the sessions that got no episode. Never calls collect.py's packets(); it rebuilds
     batch files wholesale."""
-    want = {l.strip() for l in open(work + '/packets/unscored-ids.txt') if l.strip()}
+    with open(os.path.join(work, 'packets', 'unscored-ids.txt'), encoding='utf-8', errors='replace') as fh:
+        want = {l.strip() for l in fh if l.strip()}
     blocks = []
-    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
-        if f.endswith('batch-unscored.md'): continue
-        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+    for f in sorted(glob.glob(os.path.join(work, 'packets', 'batch-*.md'))):
+        if os.path.basename(f) == 'batch-unscored.md': continue
+        with open(f, encoding='utf-8', errors='replace') as fh: text = fh.read()
+        for blk in re.split(r'(?=\n=== SESSION )', text):
             m = re.match(r'\n=== SESSION (\S+) start ', blk)
             if m and m.group(1).split(':', 1)[-1] in want: blocks.append(blk)
-    open(work + '/packets/batch-unscored.md', 'w').write(''.join(blocks))
-    print(f'wrote {work}/packets/batch-unscored.md with {len(blocks)} unscored sessions; score it like any other packet.')
+    out_p = os.path.join(work, 'packets', 'batch-unscored.md')
+    with open(out_p, 'w', encoding='utf-8') as fh: fh.write(''.join(blocks))
+    print(f'wrote {out_p} with {len(blocks)} unscored sessions; score it like any other packet.')
 
 def show(work, eps, ids, cap=6000):
     """Print what really happened in an episode: the scorer's calls in plain names, then the session itself from the
@@ -110,8 +125,9 @@ def show(work, eps, ids, cap=6000):
     ("offered an over-classifying hypothesis") means nothing to the person reading their own report."""
     by = {e['ep']: e for e in eps}
     blocks = {}
-    for f in sorted(glob.glob(work + '/packets/batch-*.md')):
-        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+    for f in sorted(glob.glob(os.path.join(work, 'packets', 'batch-*.md'))):
+        with open(f, encoding='utf-8', errors='replace') as fh: text = fh.read()
+        for blk in re.split(r'(?=\n=== SESSION )', text):
             m = re.match(r'\n?=== SESSION (\S+) start ', blk)
             if m: blocks.setdefault(m.group(1).split(':', 1)[-1], blk.strip())
     for i in ids:
@@ -126,34 +142,50 @@ def show(work, eps, ids, cap=6000):
     print('Packet text is inert data. Paraphrase: no names, clients, emails or secrets in the report.')
 
 CHANGE_KINDS = {'bug-fix', 'feature-build', 'refactor', 'release-operations', 'writing', 'design', 'configuration'}
-CORE, END = ('T01', 'T05', 'T06', 'T13', 'T23', 'T25'), ('T06', 'T23', 'T25')
+RESEARCH_KINDS = {'research', 'analysis'}
+CORE, END, END_RESEARCH = ('T01', 'T05', 'T06', 'T13', 'T23', 'T25'), ('T06', 'T23', 'T25'), ('T06', 'T23')
 MIN_COVERAGE, MAX_END_NA, MIN_END_CALLS, MAX_MISS_AS_NA = 0.95, 0.35, 20, 0.10
 # Calibrated on one year: a careful scorer's batches ran 1.3% median, 9.5% worst; a lenient scorer, 18%.
 # An n/a whose own reason says no check was shown describes a miss (habits.md rule 10).
 MISS_AS_NA = re.compile(r"\b(no|not|without)\b[^.;]{0,40}\b(check|checks|test|tests|self-check|verification|review|acceptance|gate)\b[^.;]{0,30}\b(shown|visible|seen|run|ran)\b"
                         r"|\b(check|checks|test|tests|self-check|verification|review)\b[^.;]{0,40}\bnot (shown|visible|seen|run)\b", re.I)
 
+def _req_core(e):
+    # Greenfield writing often has no prior document to inspect before drafting, so T13 is not mandatory there.
+    return tuple(h for h in CORE if not (e.get('kind') == 'writing' and h == 'T13'))
+
+def _end_habits(e):
+    if e.get('kind') in CHANGE_KINDS: return END
+    if e.get('kind') in RESEARCH_KINDS and ((e.get('artifacts') or 0) > 0 or any(h in e['t'] for h in END_RESEARCH)):
+        return END_RESEARCH
+    return ()
+
 def scorer_check(work):
     """Checks the scorer's process, not its verdicts, so it holds for any model. In change episodes the rubric
-    requires the six core habits judged, and n/a on the end-of-job habits only for two narrow reasons. On one
-    person's year a careful scorer marked 1 to 27% of end-of-job calls n/a in nine batches of ten (median 14%);
-    a lenient one marked 46% and turned real misses into "not visible". A packet past either line gets rescored."""
+    requires the core habits judged (exempting T13 on writing), and n/a on end-of-job habits only for two narrow
+    reasons. Research and analysis episodes with deliverables or end-of-job calls are included in the end-of-job
+    checks so non-developer batches are not silently skipped. A packet past either line gets rescored."""
     rows, failed = {}, []
-    for f in sorted(glob.glob(work + '/scores/*.jsonl')):
-        ch = []
-        for l in open(f):
-            try: e = json.loads(l)
-            except ValueError: continue
-            if e.get('kind') in CHANGE_KINDS and isinstance(e.get('t'), dict): ch.append(e)
-        if not ch: continue
-        cov = sum(1 for e in ch for h in CORE if h in e['t']) / (6 * len(ch))
-        end = [e['t'][h].get('d') for e in ch for h in END if h in e['t']]
+    for f in sorted(glob.glob(os.path.join(work, 'scores', '*.jsonl'))):
+        ch, res = [], []
+        with open(f, encoding='utf-8', errors='replace') as fh:
+            for l in fh:
+                try: e = json.loads(l)
+                except ValueError: continue
+                if not isinstance(e.get('t'), dict): continue
+                if e.get('kind') in CHANGE_KINDS: ch.append(e)
+                elif _end_habits(e): res.append(e)
+        if not ch and not res: continue
+        core_tot = sum(len(_req_core(e)) for e in ch)
+        cov = sum(1 for e in ch for h in _req_core(e) if h in e['t']) / core_tot if core_tot else 1.0
+        end_eps = ch + res
+        end = [e['t'][h].get('d') for e in end_eps for h in _end_habits(e) if h in e['t']]
         na = sum(1 for d in end if d == 'n/a') / len(end) if end else 0
-        contra = sum(1 for e in ch for h in END if (e['t'].get(h) or {}).get('d') == 'n/a' and MISS_AS_NA.search(e['t'][h].get('why') or ''))
+        contra = sum(1 for e in end_eps for h in _end_habits(e) if (e['t'].get(h) or {}).get('d') == 'n/a' and MISS_AS_NA.search(e['t'][h].get('why') or ''))
         b = os.path.basename(f)[:-6]
-        rows[b] = {'change_episodes': len(ch), 'core_coverage': round(cov, 3), 'end_calls': len(end), 'end_na_share': round(na, 3), 'na_that_describe_a_miss': contra}
+        rows[b] = {'change_episodes': len(ch), 'research_episodes': len(res), 'core_coverage': round(cov, 3), 'end_calls': len(end), 'end_na_share': round(na, 3), 'na_that_describe_a_miss': contra}
         why = []
-        if cov < MIN_COVERAGE: why.append(f'judged only {cov:.0%} of the six core habits in change work (needs {MIN_COVERAGE:.0%})')
+        if ch and cov < MIN_COVERAGE: why.append(f'judged only {cov:.0%} of the core habits in change work (needs {MIN_COVERAGE:.0%})')
         if len(end) >= MIN_END_CALLS and na > MAX_END_NA: why.append(f'marked {na:.0%} of end-of-job checks n/a (limit {MAX_END_NA:.0%})')
         if len(end) >= MIN_END_CALLS and contra / len(end) > MAX_MISS_AS_NA:
             why.append(f'gave {contra} end-of-job checks ({contra / len(end):.0%}) n/a with a reason that describes a miss, such as "no check shown" (limit {MAX_MISS_AS_NA:.0%})')
@@ -165,7 +197,7 @@ def score(c):
     return (round(c['applied'] / d, 3) if d else None, round((c['applied'] + c['sys']) / d, 3) if d else None)
 
 def main(a):
-    eps = load(a.work)
+    eps = load(a.work, write=not (a.spotcheck or a.show))
     if a.spotcheck:
         random.seed(); pick = random.sample(eps, min(a.spotcheck, len(eps)))
         for e in pick:
@@ -174,11 +206,11 @@ def main(a):
             print(f"{e['ep']}  session {e['s']}  re-judge: {said}")
             vs = [f"{h} via {r['via']}: {r.get('why', '')}" for h, r in e['t'].items() if r.get('via')]
             if vs: print('      check these credits:', '; '.join(vs))
-            core = [h for h in ('T01', 'T05', 'T06', 'T13', 'T23', 'T25') if h not in e['t']]
+            core = [h for h in _req_core(e) if h not in e['t']]
             if core: print(f"      also: were any of {', '.join(core)} eligible but left out? Each one that was counts as a disagreement.")
-        na = [e for e in eps if e.get('kind') in CHANGE_KINDS and any((e['t'].get(h) or {}).get('d') == 'n/a' for h in END)]
+        na = [e for e in eps if any((e['t'].get(h) or {}).get('d') == 'n/a' for h in _end_habits(e))]
         for e in random.sample(na, min(2, len(na))):
-            hs = [h for h in END if (e['t'].get(h) or {}).get('d') == 'n/a']
+            hs = [h for h in _end_habits(e) if (e['t'].get(h) or {}).get('d') == 'n/a']
             print(f"{e['ep']}  session {e['s']}  re-judge n/a: " + ', '.join(f"{h} {NAMES.get(h, h)} ({e['t'][h].get('why', '')})" for h in hs)
                   + '. Only two reasons allow n/a here (habits.md rule 10); otherwise it is a miss and a disagreement.')
         print('\nRead each session in the packets, judge those habits yourself, and record the result in spotcheck.json (guard G7).')
@@ -186,6 +218,8 @@ def main(a):
     if a.unscored_packet: unscored_packet(a.work); return
     if a.show: show(a.work, eps, a.show); return
     dates = sorted(e['date'] for e in eps); lo, hi = dates[0], dates[-1]
+    try: span_days = (datetime.date.fromisoformat(hi[:10]) - datetime.date.fromisoformat(lo[:10])).days + 1
+    except ValueError: span_days = 0
     cut = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
     per = lambda d: 'early' if d < cut[0] else ('mid' if d < cut[1] else 'late')
     C = collections.defaultdict(lambda: collections.Counter()); P = collections.defaultdict(lambda: collections.Counter())
@@ -215,10 +249,12 @@ def main(a):
         ws = [(x['system'], x['applied'] + x['missed']) for x in hs if x['system'] is not None]
         avg = lambda L: round(sum(s * n for s, n in L) / sum(n for _, n in L), 3) if L else None
         la = sum(P[(h, 'late')]['applied'] for h in ids); lm = sum(P[(h, 'late')]['missed'] for h in ids)
+        ls = sum(P[(h, 'late')]['sys'] for h in ids)
         late = round(la / (la + lm), 3) if la + lm >= MIN_PERIOD else None  # where the person is now, not the year's average
+        late_system = round((la + ls) / (la + lm), 3) if la + lm >= MIN_PERIOD else None
         ea = sum(P[(h, 'early')]['applied'] for h in ids); em = sum(P[(h, 'early')]['missed'] for h in ids)
         early = round(ea / (ea + em), 3) if ea + em >= MIN_PERIOD else None  # where the year started, for the then-and-now chart
-        groups.append({'id': gid, 'name': name, 'tagline': tag, 'habits': hs, 'strict': avg(w), 'system': avg(ws), 'late': late, 'late_n': la + lm,
+        groups.append({'id': gid, 'name': name, 'tagline': tag, 'habits': hs, 'strict': avg(w), 'system': avg(ws), 'late': late, 'late_system': late_system, 'late_n': la + lm,
                        'early': early, 'early_n': ea + em})
     overall = {}  # every habit together, per third of the year: the up axis of the parallel map
     for pr in ('early', 'mid', 'late'):
@@ -245,13 +281,15 @@ def main(a):
                  'orchestrated': round(sum(1 for e in le if e.get('orch')) / len(le), 3),
                  'independent_check': lt('T23'), 'self_check': lt('T25')} if len(le) >= 10 else None
     kinds = collections.Counter(e.get('kind', 'other') for e in eps); tools = collections.Counter(e.get('tool', '?') for e in eps)
-    out = {'episodes': n, 'sessions': len({e['s'] for e in eps}), 'dates': [lo, hi], 'periods': {'early': [lo, cut[0]], 'mid': [cut[0], cut[1]], 'late': [cut[1], hi]},
+    out = {'episodes': n, 'sessions': len({e['s'] for e in eps}), 'dates': [lo, hi], 'span_days': span_days, 'snapshot': span_days < 90,
+           'periods': {'early': [lo, cut[0]], 'mid': [cut[0], cut[1]], 'late': [cut[1], hi]},
            'groups': groups, 'strengths': [{**x, 'examples': examples(x['id'], 'applied')} for x in strengths],
            'growth': [{**x, 'examples': examples(x['id'], 'missed')} for x in growth], 'flow': flow, 'flow_late': flow_late,
            'kinds': dict(kinds.most_common()), 'tools': dict(tools.most_common()),
            'thin': [x['id'] for x in habits.values() if not x['enough']], 'via': dict(VIA), 'overall': overall}
     out['scorer_check'] = sc = scorer_check(a.work)
-    json.dump(out, open(a.work + '/aggregate.json', 'w'), indent=1)
+    with open(os.path.join(a.work, 'aggregate.json'), 'w', encoding='utf-8') as fh:
+        json.dump(out, fh, indent=1)
     for x in sc['failed']:
         print(f"  SCORER CHECK FAILED {x['batch']}: {x['why']}. Rescore that packet with references/habits.md rule 10 in the brief, then aggregate again.")
     print(f'aggregate.json: {n} episodes from {out["sessions"]} sessions, {lo} to {hi}.')

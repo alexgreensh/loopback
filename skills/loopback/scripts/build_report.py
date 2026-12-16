@@ -9,7 +9,7 @@ judge spot-check, a number in the narrative that no data file contains, a recomm
 does not exist, or an em-dash in the narrative. Each refusal names the fix.
 --web-fonts loads Outfit and JetBrains Mono from Google Fonts when the file is opened (a font request, no data).
 """
-import argparse, glob, html, json, math, os, re, sys
+import argparse, datetime, glob, html, json, math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import volume_plate  # noqa: E402
 
@@ -25,7 +25,37 @@ def J(work, name, need=True):
     if not os.path.exists(p):
         if need: sys.exit(f'Missing {p}. Run the step that makes it (see SKILL.md), then build again.')
         return None
-    return json.load(open(p))
+    with open(p, encoding='utf-8') as fh:
+        return json.load(fh)
+
+PROOF_ORDER = ['ci_failed', 'tests', 'fix_with_test', 'reverts', 'corrections', 'attention', 'hands_off', 'autonomy', 'reuse', 'work_per_message']
+DEV_ONLY = {'ci_failed', 'tests', 'fix_with_test', 'reverts'}
+
+def window_days(meta, agg):
+    lo = (meta or {}).get('since') or (agg.get('dates') or [''])[0]
+    hi = (meta or {}).get('until') or (agg.get('dates') or ['', ''])[-1]
+    if lo and hi and len(lo) >= 10 and len(hi) >= 10:
+        try: return (datetime.date.fromisoformat(hi[:10]) - datetime.date.fromisoformat(lo[:10])).days + 1
+        except ValueError: pass
+    return agg.get('span_days')
+
+def is_snapshot(meta, proof, agg):
+    """Under 3 calendar months or under 90 days: report a snapshot instead of year-long trends."""
+    if len(proof.get('months') or []) < 3: return True
+    d = window_days(meta, agg)
+    return d is not None and d < 90
+
+def _metric_renders(k, m, role):
+    """True when metric k has enough non-zero monthly data to draw a chart for this role."""
+    if k not in PROOF_ORDER or (role == 'nondev' and k in DEV_ONLY): return False
+    vals = {mo: v for mo, v in (m.get('values') or {}).items() if v is not None}
+    if len(vals) < 3 or not any(vals.values()): return False
+    if m.get('counts') and sum(m['counts'].values()) < 10: return False
+    return True
+
+def high_padding(proof):
+    pad = (proof.get('metrics', {}).get('commits') or {}).get('padding_pct') or {}
+    return [(mo, v) for mo, v in sorted(pad.items()) if v is not None and v > 15]
 
 # ---------- guards ---------------------------------------------------------------------------------------------
 def allowed_numbers(*objs):
@@ -44,52 +74,95 @@ def allowed_numbers(*objs):
     for o in objs: walk(o)
     return nums
 
-def numbers_ok(text, nums):
+# Hyphenated modifiers ("120-word", "30-day") and technical units ("16px", "50MB") are not statistical claims.
+UNIT_NUM = re.compile(
+    r'(?<![\w.])\d+(?:\.\d+)?-(?:word|day|minute|min|hour|hr|second|sec|line|step|item|page|point|month|week|char|character|token|bit|byte)s?\b'
+    r'|(?<![\w.])\d+(?:\.\d+)?\s?(?:px|em|rem|ms|kb|mb|gb|tb|hz|khz|mhz|ghz|fps|dpi)\b', re.I)
+QUOTED_SPAN = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+
+def numbers_ok(text, nums, ep_nums=None):
+    cleaned = UNIT_NUM.sub(' ', QUOTED_SPAN.sub(' ', text))
     bad = []
-    for m in re.finditer(r'(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\w])', text):
+    for m in re.finditer(r'(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\w])', cleaned):
         v = float(m.group(1).replace(',', ''))
         if v <= 12 or 1990 <= v <= 2100: continue  # small counts and years
+        if ep_nums and (v in ep_nums or round(v) in ep_nums): continue
         if not any(abs(v - n) <= max(1, 0.02 * abs(n)) for n in nums): bad.append(m.group(1))
     return bad
 
 def norm(t):
     t = t.lower().replace('\u2019', "'").replace('\u2018', "'")
-    return ' '.join(re.sub(r"[^a-z0-9' ]+", ' ', t).split())
+    # Keep Unicode letters and digits (\w minus _) so non-Latin quotes (Hebrew, Arabic, CJK) are verified.
+    return ' '.join(re.sub(r"[^\w' ]+|_", ' ', t).split())
 
-def person_words(work, sessions):
-    """Everything the person typed in these sessions, from the packets, normalised for quote matching."""
-    out = []
-    for f in glob.glob(work + '/packets/batch-*.md'):
-        for blk in re.split(r'(?=\n=== SESSION )', open(f, errors='ignore').read()):
+def _packet_blocks(work):
+    """Map bare session id -> raw packet block text, read once per build."""
+    out = {}
+    for f in glob.glob(os.path.join(work, 'packets', 'batch-*.md')):
+        with open(f, encoding='utf-8', errors='replace') as fh: text = fh.read()
+        for blk in re.split(r'(?=\n=== SESSION )', text):
             m = re.match(r'\n?=== SESSION (\S+) start ', blk)
-            if m and m.group(1).split(':', 1)[-1] in sessions:
-                out += re.findall(r'\] PERSON: (.*?)(?=\n\[\d\d-\d\d|\n    agent:|\n--- |\Z)', blk, re.S)  # messages can span lines
+            if m: out.setdefault(m.group(1).split(':', 1)[-1], blk)
+    return out
+
+def person_words(work, sessions, blocks=None):
+    """Everything the person typed in these sessions, from the packets, normalised for quote matching."""
+    blocks = _packet_blocks(work) if blocks is None else blocks
+    out = []
+    for sid in sessions:
+        blk = blocks.get(sid)
+        if blk:
+            out += re.findall(r'\] PERSON: (.*?)(?=\n\[\d\d-\d\d|\n    agent:|\n--- |\Z)', blk, re.S)  # messages can span lines
     return norm(' '.join(out))
+
+def packet_numbers(sessions, blocks):
+    """Numbers appearing in cited session packets, so real task details pass G10."""
+    out = set()
+    for sid in sessions:
+        blk = blocks.get(sid)
+        if not blk: continue
+        for s in re.findall(r'(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\w])', blk):
+            v = float(s.replace(',', ''))
+            out.add(v); out.add(round(v))
+    return out
 
 QUOTE = re.compile(r'["\u201c]([^"\u201d]{12,})["\u201d]')
 
-def guards(work, proof, agg, narr, spot, draft):
+def guards(work, proof, agg, narr, spot, draft, role='both'):
     errs = []
     for k, m in proof['metrics'].items():
-        if m['label_based'] and m['handcheck'] == 'missing':
-            errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {work}/handcheck/, set "ok" on each line, run proof.py --apply-handcheck.')
-    if not spot: errs.append(f'No judge spot-check. Run aggregate.py --spotcheck 5, re-judge, write {work}/spotcheck.json.')
+        if m['label_based'] and m['handcheck'] == 'missing' and _metric_renders(k, m, role):
+            errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {os.path.join(work, "handcheck")}, set "ok" on each line, run proof.py --apply-handcheck.')
+    if not spot:
+        errs.append(f'No judge spot-check. Run aggregate.py --spotcheck 5, re-judge, write {os.path.join(work, "spotcheck.json")}.')
+    else:
+        chk, agr = spot.get('checked') or 0, spot.get('agreed') or 0
+        if chk <= 0 or agr / chk < 0.8:
+            errs.append(f'Judge spot-check agreement is {agr} of {chk} (needs at least 80%, guard G7). Rescore the worst batch with a note on what the scorer got wrong, aggregate again, and re-check.')
     for x in (agg.get('scorer_check') or {}).get('failed', []):
         errs.append(f'Scorer check failed on {x["batch"]}: {x["why"]}. Rescore that packet, then run aggregate.py again.')
     eps = {}  # episode id -> session id
-    for f in glob.glob(work + '/scores/*.jsonl'):
-        for l in open(f):
-            try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
-            except (ValueError, KeyError): pass
+    for f in glob.glob(os.path.join(work, 'scores', '*.jsonl')):
+        with open(f, encoding='utf-8', errors='replace') as fh:
+            for l in fh:
+                try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
+                except (ValueError, KeyError): pass
+    blocks = _packet_blocks(work)
     nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {}, volume_plate.load(work) or {})
     ex = narr.get('headline_example') or {}
-    texts = [narr.get('headline', ''), narr.get('story', ''), ex.get('text', '')] + [x for r in narr.get('recs', []) for x in (r.get('title', ''), r.get('why', ''), r.get('try', ''))]
-    texts += [x for h in narr.get('highlights', []) + narr.get('strengths', []) for x in (h.get('title', ''), h.get('text', ''))]
-    for t in texts:
+    text_items = [(narr.get('headline', ''), []), (narr.get('story', ''), []), (ex.get('text', ''), ex.get('evidence') or [])]
+    for r in narr.get('recs', []):
+        ev = r.get('evidence') or []
+        text_items += [(r.get('title', ''), ev), (r.get('why', ''), ev), (r.get('try', ''), ev)]
+    for h in narr.get('highlights', []) + narr.get('strengths', []):
+        ev = h.get('evidence') or []
+        text_items += [(h.get('title', ''), ev), (h.get('text', ''), ev)]
+    for t, ev in text_items:
         if '—' in t: errs.append(f'Em-dash in narrative text: "{t[:60]}". Use a comma or a full stop.')
         p = PRAISE.search(t)
         if p: errs.append(f'"{p.group(0)}" in "{t[:60]}" grades the person instead of showing them. Replace it with what happened (report.md, Voice).')
-        b = numbers_ok(t, nums)
+        ep_nums = packet_numbers({eps.get(e) for e in ev if e in eps}, blocks) if ev else None
+        b = numbers_ok(t, nums, ep_nums)
         if b: errs.append(f'Number(s) {", ".join(b)} in "{t[:70]}" are not in proof.json or aggregate.json (guard G10). Use the real figure or drop it.')
     hab = {h['id'] for g in agg['groups'] for h in g['habits']}
     def cited(where, ev, need):
@@ -108,7 +181,7 @@ def guards(work, proof, agg, narr, spot, draft):
         cited(f'Strength "{t}"', x.get('evidence'), True)
     for x in narr.get('strengths', []) + narr.get('highlights', []):
         # A card repeats another when it names the same habit or opens with the same three words.
-        keys = {x.get('habit'), ' '.join(re.findall(r'[a-z]+', x.get('title', '').lower())[:3])} - {None, ''}
+        keys = {x.get('habit'), ' '.join(re.findall(r'[^\W_]+', x.get('title', '').lower())[:3])} - {None, ''}
         hit = next((seen[k] for k in keys if k in seen), None)
         if hit: errs.append(f'"{x.get("title", "")[:40]}" repeats "{hit}". One card per point.')
         for k in keys: seen.setdefault(k, x.get('title', '')[:40])
@@ -121,17 +194,26 @@ def guards(work, proof, agg, narr, spot, draft):
     cards = [('headline_example', ex.get('text', ''), ex.get('evidence') or [])]
     cards += [(f'Strength "{x.get("title", "")[:40]}"', x.get('text', ''), x.get('evidence') or []) for x in narr.get('strengths', [])]
     cards += [(f'Recommendation "{r.get("title", "")[:40]}"', r.get('why', ''), r.get('evidence') or []) for r in narr.get('recs', [])]
-    first = {}
+    thin_eps = len(eps) < 5  # under 5 episodes, cross-card uniqueness cannot be satisfied alongside recs
+    first, rec_first = {}, {}
     for where, text, ev in cards:
-        if ev and ev[0] in first: errs.append(f'{where} opens on the same task as {first[ev[0]]}. Pick a different moment.')
-        if ev: first.setdefault(ev[0], where)
+        if ev:
+            if not thin_eps:
+                if ev[0] in first: errs.append(f'{where} opens on the same task as {first[ev[0]]}. Pick a different moment.')
+                first.setdefault(ev[0], where)
+            elif where.startswith('Recommendation ') and len(narr.get('recs', [])) <= len(eps):
+                if ev[0] in rec_first: errs.append(f'{where} opens on the same task as {rec_first[ev[0]]}. Pick a different moment.')
+                rec_first.setdefault(ev[0], where)
         heard = None
         for q in QUOTE.findall(text):
-            if heard is None: heard = person_words(work, {eps.get(e) for e in ev if e in eps})
+            if heard is None: heard = person_words(work, {eps.get(e) for e in ev if e in eps}, blocks)
             for part in re.split(r'\.\.\.|\u2026', q):
-                if len(norm(part).split()) >= 3 and norm(part) not in heard:
+                np = norm(part)
+                if (len(np.split()) >= 3 or (len(np) >= 12 and any(ord(c) > 127 for c in np))) and np not in heard:
                     errs.append(f'{where} quotes "{part.strip()[:50]}", which is not in what the person typed in its cited sessions. Quote them exactly or drop the quote marks.')
-    if not 3 <= len(narr.get('recs', [])) <= 5: errs.append('narrative.json needs 3 to 5 recommendations.')
+    min_recs = min(3, len(eps)) if eps else 3
+    if not min_recs <= len(narr.get('recs', [])) <= 5:
+        errs.append(f'narrative.json needs {min_recs} to 5 recommendations.')
     if errs and not draft:
         sys.exit('Report not built. Fix these first (or add --draft for a marked draft):\n- ' + '\n- '.join(errs))
     return errs
@@ -177,12 +259,22 @@ def icon(kind, x, y):
         return f'<circle cx="{cx}" cy="{cy}" r="15" {c}/><circle cx="{cx}" cy="{cy}" r="5" {c}/>' + sp
     return f'<circle cx="{cx}" cy="{cy}" r="18" {c} stroke-dasharray="3 3"/><path d="M{cx - 9} {cy + 1} l6 7 l13 -15" {c} stroke-width="3"/>'
 
-def now(g):
-    """Where the person is now: the last third of the window when it has enough chances, else the whole window."""
-    return g['late'] if g.get('late') is not None and (g.get('late_n') or 0) >= 10 else g['strict']
+def _use_late(g, snap=False):
+    return not snap and g.get('late') is not None and (g.get('late_n') or 0) >= 10
 
-def since(agg):
+def now(g, snap=False):
+    """Where the person is now: the last third of the window when it has enough chances, else the whole window."""
+    return g['late'] if _use_late(g, snap) else g['strict']
+
+def now_system(g, snap=False):
+    """System-aware score from the same period as now(g), so the tick never mixes two windows."""
+    if _use_late(g, snap):
+        return g.get('late_system') if g.get('late_system') is not None else g['system']
+    return g['system']
+
+def since(agg, snap=False):
     """Plain words for the window the flow numbers cover, instead of "the last third of your window"."""
+    if snap: return 'in this snapshot'
     lp = agg.get('periods', {}).get('late') or ['', '']
     return f'since {mname(lp[0][:7])}' if agg.get('flow_late') and lp[0] else 'across your year'
 
@@ -192,22 +284,22 @@ def loop_note(lb):
 
 CHECK_NOTE = 'Checked by someone other than the agent that built it'
 
-def flow(agg):
-    G = agg['groups']; F = agg.get('flow_late') or agg['flow']
-    scored = [g for g in G if now(g) is not None]
-    best = max(scored, key=lambda g: now(g))['id'] if scored else None
-    worst = min(scored, key=lambda g: now(g))['id'] if len(scored) > 1 else None
+def flow(agg, snap=False):
+    G = agg['groups']; F = agg['flow'] if snap else (agg.get('flow_late') or agg['flow'])
+    scored = [g for g in G if now(g, snap) is not None]
+    best = max(scored, key=lambda g: now(g, snap))['id'] if scored else None
+    worst = min(scored, key=lambda g: now(g, snap))['id'] if len(scored) > 1 else None
     W, H = 880, 690; bw, bh = 236, 150
     pos = [(40, 110), (322, 110), (604, 110), (604, 410), (322, 410), (40, 410)]  # across, down, back
     o = [f'<text x="40" y="44" font-size="28" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
-         f'<text x="40" y="74" font-size="16" {SANS} fill="{INK}">Six steps every task moves through. Each number: how often you did it when it mattered, {since(agg)}.</text>']
+         f'<text x="40" y="74" font-size="16" {SANS} fill="{INK}">Six steps every task moves through. Each number: how often you did it when it mattered, {since(agg, snap)}.</text>']
     arrows = [((276, 185), (322, 185)), ((558, 185), (604, 185)), ((722, 260), (722, 410)), ((604, 485), (558, 485)), ((322, 485), (276, 485))]
     o.append('<g filter="url(#rough)">')
     for (x1, y1), (x2, y2) in arrows:
         o.append(f'<line x1="{x1}" y1="{y1}" x2="{x2 - (4 if x2 > x1 else -4 if x2 < x1 else 0)}" y2="{y2 - (4 if y2 > y1 else 0)}" stroke="{INK}" stroke-width="2" marker-end="url(#arrow)"/>')
     o.append('</g>')
     for (x, y), g in zip(pos, G):
-        s = now(g)
+        s, sy = now(g, snap), now_system(g, snap)
         dash = ' stroke-dasharray="7 6"' if g['id'] == worst else ''
         o.append(f'<g filter="url(#rough2)"><rect x="{x}" y="{y}" width="{bw}" height="{bh}" rx="16" fill="{PAPER}" stroke="{INK}" stroke-width="2.2"{dash}/></g>')
         if g['id'] == best: o.append(f'<rect x="{x + 14}" y="{y + 14}" width="{len(g["name"]) * 13 + 16}" height="32" rx="4" fill="{TAPE}" transform="rotate(-1.5 {x + 14} {y + 14})"/>')
@@ -218,8 +310,8 @@ def flow(agg):
         mx, my, mw, mh = x + 22, y + bh - 34, bw - 110, 16
         o.append(f'<rect x="{mx}" y="{my}" width="{mw}" height="{mh}" rx="8" fill="none" stroke="{INK}" stroke-width="1.5"/>')
         if s: o.append(f'<rect x="{mx}" y="{my}" width="{mw * s:.0f}" height="{mh}" rx="8" fill="url(#hatch)" stroke="{INK}" stroke-width="1.5"/>')
-        if g['system'] and s is not None and g['system'] > s + 0.01:
-            o.append(f'<line x1="{mx + mw * g["system"]:.0f}" y1="{my - 5}" x2="{mx + mw * g["system"]:.0f}" y2="{my + mh + 5}" stroke="{INK}" stroke-width="2.4"/>')
+        if sy and s is not None and sy > s + 0.01:
+            o.append(f'<line x1="{mx + mw * sy:.0f}" y1="{my - 5}" x2="{mx + mw * sy:.0f}" y2="{my + mh + 5}" stroke="{INK}" stroke-width="2.4"/>')
         o.append(f'<text x="{x + bw - 22}" y="{my + 15}" text-anchor="end" font-size="22" font-weight="700" {MONO} fill="{INK}">{pct(s)}</text>')
         if g['id'] == worst: o.append(f'<text x="{x + bw / 2}" y="{y + bh + 26}" text-anchor="middle" font-size="15" font-weight="700" {SANS} fill="{INK}">grow here</text>')
     lb = F.get('looped_back')
@@ -238,19 +330,19 @@ def flow(agg):
         o.append(f'<g filter="url(#rough)"><circle cx="70" cy="612" r="20" fill="none" stroke="{INK}" stroke-width="2" stroke-dasharray="3 3"/><path d="M61 613 l6 7 l13 -15" fill="none" stroke="{INK}" stroke-width="3" stroke-linecap="round"/></g>')
         o.append(f'<text x="100" y="618" font-size="15" {SANS} fill="{INK}">{CHECK_NOTE}: {pct(ic)} of the time</text>')
     cap = 'The dark tick on a bar: the score once your own setup gets credit for checks you deliberately handed to it.'
-    alt = 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G)
+    alt = 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g, snap))}" for g in G)
     return fig(''.join(o), f'0 0 {W} {H}', cap, alt)
 
-def flow_mobile(agg):
-    G = agg['groups']; F = agg.get('flow_late') or agg['flow']
-    scored = [g for g in G if now(g) is not None]
-    best = max(scored, key=lambda g: now(g))['id'] if scored else None
-    worst = min(scored, key=lambda g: now(g))['id'] if len(scored) > 1 else None
+def flow_mobile(agg, snap=False):
+    G = agg['groups']; F = agg['flow'] if snap else (agg.get('flow_late') or agg['flow'])
+    scored = [g for g in G if now(g, snap) is not None]
+    best = max(scored, key=lambda g: now(g, snap))['id'] if scored else None
+    worst = min(scored, key=lambda g: now(g, snap))['id'] if len(scored) > 1 else None
     W, bh, gap, top = 400, 112, 34, 76
     o = [f'<text x="20" y="34" font-size="26" font-weight="700" {SANS} fill="{INK}">How your work flows</text>',
-         f'<text x="20" y="58" font-size="15" {SANS} fill="{INK}">How often you did each step, {since(agg)}</text>']
+         f'<text x="20" y="58" font-size="15" {SANS} fill="{INK}">How often you did each step, {since(agg, snap)}</text>']
     for i, g in enumerate(G):
-        x, y = 20, top + i * (bh + gap); s = now(g)
+        x, y = 20, top + i * (bh + gap); s, sy = now(g, snap), now_system(g, snap)
         dash = ' stroke-dasharray="7 6"' if g['id'] == worst else ''
         o.append(f'<g filter="url(#rough2)"><rect x="{x}" y="{y}" width="360" height="{bh}" rx="16" fill="{PAPER}" stroke="{INK}" stroke-width="2.2"{dash}/></g>')
         if g['id'] == best: o.append(f'<rect x="{x + 12}" y="{y + 12}" width="{len(g["name"]) * 14 + 16}" height="32" rx="4" fill="{TAPE}"/>')
@@ -260,6 +352,8 @@ def flow_mobile(agg):
         mx, my, mw = x + 20, y + bh - 30, 240
         o.append(f'<rect x="{mx}" y="{my}" width="{mw}" height="16" rx="8" fill="none" stroke="{INK}" stroke-width="1.5"/>')
         if s: o.append(f'<rect x="{mx}" y="{my}" width="{mw * s:.0f}" height="16" rx="8" fill="url(#hatch)" stroke="{INK}" stroke-width="1.5"/>')
+        if sy and s is not None and sy > s + 0.01:
+            o.append(f'<line x1="{mx + mw * sy:.0f}" y1="{my - 5}" x2="{mx + mw * sy:.0f}" y2="{my + 21}" stroke="{INK}" stroke-width="2.4"/>')
         o.append(f'<text x="{x + 340}" y="{my + 15}" text-anchor="end" font-size="22" font-weight="700" {MONO} fill="{INK}">{pct(s)}</text>')
         if i < len(G) - 1: o.append(f'<line x1="200" y1="{y + bh + 4}" x2="200" y2="{y + bh + gap - 6}" stroke="{INK}" stroke-width="2" marker-end="url(#arrow)" filter="url(#rough)"/>')
         if g['id'] == worst: o.append(f'<text x="{x + 340}" y="{y - 8}" text-anchor="end" font-size="15" font-weight="700" {SANS} fill="{INK}">grow here</text>')
@@ -269,7 +363,7 @@ def flow_mobile(agg):
     if F.get('independent_check') is not None: notes.append(f'{CHECK_NOTE}: {pct(F["independent_check"])}')
     for j, n in enumerate(notes): o.append(f'<text x="20" y="{y + j * 26}" font-size="16" font-weight="600" {SANS} fill="{INK}">{E(n)}</text>')
     H = y + len(notes) * 26 + 10
-    return svg(''.join(o), f'0 0 {W} {H}', 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g))}" for g in G))
+    return svg(''.join(o), f'0 0 {W} {H}', 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g, snap))}" for g in G))
 
 # ---------- monthly bar plate (same look as the essay plates) --------------------------------------------------
 MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -307,7 +401,6 @@ def bars(m, months, title, sub, unit='', thin=None, phone=False):
         o.append(f'<text x="{l + 2}" y="{ly + 14}" font-size="{12 if phone else 14}" {MONO} fill="{INK}">{f"{ms}: too little activity to judge" if phone else f"= {ms}, too little activity to judge"}</text>')
     return o, f'0 0 {W} {H}'
 
-MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 def mname(mo): return f'{MON[int(mo[5:7]) - 1]} {mo[:4]}'
 def num(v): return f'{v:,.0f}' if abs(v) >= 100 else (f'{v:.1f}'.rstrip('0').rstrip('.') if v % 1 else f'{v:.0f}')
 
@@ -317,7 +410,6 @@ def parallel_map(proof, phone=False):
     session including subagents (work runs in waves: 8 agents for one task, 20 for the next, so a count at one moment
     misses it). Up: work commits per million tokens the AI wrote. Aim: the far top-right, many agents and each token
     landing. Across is a log scale because agents a day grows by multiples."""
-    import math
     A, T = proof['metrics'].get('agents_per_day'), proof['metrics'].get('per_token')
     if not A or not T: return None
     pts = [(mo, A['values'][mo], T['values'][mo]) for mo in proof['months'] if A['values'].get(mo) and T['values'].get(mo)]
@@ -345,19 +437,31 @@ def parallel_map(proof, phone=False):
     return ''.join(o), f'0 0 {W} {H}', pts
 
 
-def proof_section(proof, role):
+def proof_section(proof, role, snap=False):
     months = proof['months']; M = proof['metrics']
     thin = {mo for mo, v in M['typed']['values'].items() if (v or 0) < 100}
-    order = ['ci_failed', 'tests', 'fix_with_test', 'reverts', 'corrections', 'attention', 'hands_off', 'autonomy', 'reuse', 'work_per_message']
-    if role == 'nondev': order = [k for k in order if k not in ('ci_failed', 'tests', 'fix_with_test', 'reverts')]
-    plates, dropped = [], []
+    order = [k for k in PROOF_ORDER if not (role == 'nondev' and k in DEV_ONLY)]
+    plates, stats, dropped = [], [], []
     for k in order:
         m = M.get(k)
         if not m: continue
         if m['handcheck'] == 'failed': dropped.append(f'{m["label"]}: {m.get("why_dropped", "failed its hand-check")}'); continue
         vals = {mo: v for mo, v in m['values'].items() if v is not None}
-        if len(vals) < 3: continue
+        if not vals or not any(vals.values()): continue  # drop empty or all-zero charts
         if m.get('counts') and sum(m['counts'].values()) < 10: dropped.append(f'{m["label"]}: fewer than 10 cases in the whole window'); continue
+        if len(vals) < 3:
+            # In snapshot mode, render single-value summary stats instead of empty chart slots; skip unchecked label metrics (G1).
+            if not snap or (m['label_based'] and m['handcheck'] == 'missing'): continue
+            items = list(vals.items()); last_mo, last_val = items[-1]
+            when = mname(last_mo)
+            if len(items) == 2:
+                when += f' ({MON[int(items[0][0][5:7]) - 1]}: {num(items[0][1])}{m["unit"]})'
+            note = ' · hand-checked estimate' if m['handcheck'] == 'adjusted' else (' · hand-checked' if m['handcheck'] == 'passed' else '')
+            card = (f'<div class="stat"><div class="big">{num(last_val)}{E(m["unit"])}</div>'
+                    f'<div class="stat-l">{E(m["label"])}</div>'
+                    f'<div class="thin">{E(when)}{E(note)}</div></div>')
+            stats.append((m['kind'], card))
+            continue
         th = thin if k not in ('tests',) else None
         res = bars(m, months, m['label'], m['source'], m['unit'], th)
         if not res: continue
@@ -369,7 +473,6 @@ def proof_section(proof, role):
         if weak and weak[0] not in (first[0], lastv[0]): cap += f' Worst month: {mname(weak[0])}, at {num(weak[1])}{m["unit"]}.'
         if m['handcheck'] == 'adjusted': cap += ' Shows an estimate from a hand-read sample, not the raw phrase count, so small month-to-month changes are noise.'
         if m['handcheck'] == 'passed': cap += ' Hand-checked.'
-        if m.get('padding_pct'): cap += ' Reports, logs and version bumps left out.'
         if k == 'attention':
             ah, yh = m['agent_hours'].get(lastv[0]), m['your_hours'].get(lastv[0])
             if ah and yh: cap += f' In {mname(lastv[0])} that was {num(ah)} agent hours from {num(yh)} hours of yours.'
@@ -378,8 +481,21 @@ def proof_section(proof, role):
             if v: cap += f' Busiest moment in {mname(lastv[0])}: {v} sessions working at once.'
         alt = f'{m["label"]} by month'
         plates.append((m['kind'], f'<figure class="plate"><div class="dsk">{svg("".join(o), vb, alt)}</div><div class="mob">{svg("".join(po), pvb, alt)}</div><figcaption>{E(cap)}</figcaption></figure>'))
-    vol = [M[k] for k in ('sessions', 'typed', 'commits', 'landed', 'releases') if k in M]
-    strip = ''.join(f'<div class="vol"><b>{sum(v for v in m["values"].values() if v):,}</b><span>{E(m["label"].lower())}</span></div>' for m in vol)
+    q_stats = [c for kind, c in stats if kind == 'quality']
+    o_stats = [c for kind, c in stats if kind != 'quality']
+    if q_stats: plates.append(('quality', f'<div class="stats">{"".join(q_stats)}</div>'))
+    if o_stats: plates.append(('leverage', f'<div class="stats">{"".join(o_stats)}</div>'))
+    hp = high_padding(proof)
+    vol = [(k, M[k]) for k in ('sessions', 'typed', 'commits', 'landed', 'releases') if k in M]
+    pills = []
+    for k, m in vol:
+        tot = sum(v for v in m['values'].values() if v)
+        extra = ''
+        if k == 'commits' and hp:
+            if len(hp) == 1: extra = f' ({num(hp[0][1])}% padding left out in {MON[int(hp[0][0][5:7]) - 1]})'
+            else: extra = f' (up to {num(max(v for _, v in hp))}% padding left out)'
+        pills.append(f'<div class="vol"><b>{tot:,}</b><span>{E(m["label"].lower() + extra)}</span></div>')
+    strip = ''.join(pills)
     return plates, strip, dropped
 
 # ---------- page -----------------------------------------------------------------------------------------------
@@ -408,6 +524,7 @@ figcaption{font-size:15px;margin-top:8px;text-align:center}
 .avg{display:flex;justify-content:space-between;align-items:center;font-size:15px;margin:0 0 12px}.avg b{font:600 17px "JetBrains Mono",monospace}
 .now{display:flex;justify-content:space-between;align-items:center;background:var(--tape);border-radius:10px;padding:6px 12px;margin:0 0 12px;font-weight:600;font-size:15px}.now b{font:700 22px "JetBrains Mono",monospace}
 .vols{display:flex;flex-wrap:wrap;gap:12px;margin:18px 0}.vol{border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-size:15px}.vol b{font-family:"JetBrains Mono",monospace;margin-right:8px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:20px 0}.stat{background:#fff;border:1.8px solid var(--ink);border-radius:16px;padding:16px 18px}.stat .big{font:700 32px/1.1 "JetBrains Mono",ui-monospace,monospace}.stat-l{font-size:16px;font-weight:600;margin:6px 0 4px}
 .memory{background:#fff;border:2.6px solid var(--ink);border-radius:22px;padding:30px 30px 22px;margin:56px 0;box-shadow:7px 7px 0 var(--ink)}
 .memory h2{margin-top:0}.mrow{display:flex;flex-wrap:wrap;gap:18px;margin:8px 0 18px}.mcol{flex:1 1 300px;border:1.6px dashed var(--ink);border-radius:16px;padding:16px 18px}
 .mbig{font-size:34px;line-height:1.2;font-weight:700;margin:6px 0}.mlab{margin:0;font-size:16px}.mcta{font-size:20px;font-weight:700}.mcta a{color:var(--ink)}
@@ -428,19 +545,27 @@ details{border:1.6px solid var(--ink);border-radius:14px;padding:12px 16px;margi
 .credit p{margin:0 0 14px;font-size:18px}.socials{display:flex;flex-wrap:wrap;gap:10px}
 .socials a{display:inline-flex;align-items:center;gap:8px;border:1.6px solid var(--ink);border-radius:999px;padding:6px 16px;font-weight:600;font-size:15px;text-decoration:none}
 .socials a:hover{background:var(--tape)}.socials svg{width:16px;height:16px}
-@media(max-width:700px){.dsk{display:none}.mob{display:block}body{font-size:17px}.cards{grid-template-columns:1fr}.hab{grid-template-columns:1fr 64px 46px}h2{font-size:26px;margin-top:56px}}
+@media(max-width:700px){.dsk{display:none}.mob{display:block}body{font-size:17px}.cards,.stats{grid-template-columns:1fr}.hab{grid-template-columns:1fr 64px 46px}h2{font-size:26px;margin-top:56px}}
 @media print{.rec input{display:none}main{padding-top:0}}
 '''
 
-def then_now(agg):
+def _period_label(rng, exact=False):
+    a, b = rng
+    if not a: return ''
+    if exact: return f'{a} to {b}' if a != b else a
+    return mname(a[:7]) if a[:7] == b[:7] else f'{mname(a[:7])} to {mname(b[:7])}'
+
+def then_now(agg, snap=False):
     """Each habit group where the year started against the latest months: the change the headline is usually about."""
+    if snap: return ''
     G = [g for g in agg['groups'] if g.get('early') is not None and g.get('late') is not None]
     if len(G) < 2: return ''
     P = agg.get('periods', {}); e, l = P.get('early') or ['', ''], P.get('late') or ['', '']
+    same_mo = bool(e[0] and l[1] and e[0][:7] == l[1][:7])
     grew = max(G, key=lambda g: g['late'] - g['early'])
     W, x0, bw, top, rh = 640, 200, 330, 96, 62
     o = [f'<text x="20" y="38" font-size="26" font-weight="700" {SANS} fill="{INK}">Then and now</text>',
-         f'<text x="20" y="66" font-size="15" {SANS} fill="{INK}">Dashed line: {E(mname(e[0][:7]))} to {E(mname(e[1][:7]))}. Bar: {E(mname(l[0][:7]))} to {E(mname(l[1][:7]))}.</text>']
+         f'<text x="20" y="66" font-size="15" {SANS} fill="{INK}">Dashed line: {E(_period_label(e, same_mo))}. Bar: {E(_period_label(l, same_mo))}.</text>']
     for i, g in enumerate(G):
         y = top + i * rh; ex, lx = x0 + bw * g['early'], x0 + bw * g['late']
         if g is grew and g['late'] - g['early'] > 0.02:
@@ -454,9 +579,9 @@ def then_now(agg):
         o.append(f'<text x="{W - 20}" y="{y + 46}" text-anchor="end" font-size="13" {MONO} fill="{INK}">{"+" if d > 0 else ""}{d} {"pt" if abs(d) == 1 else "pts"}</text>')
     H = top + len(G) * rh + 6
     alt = 'Then and now: ' + ', '.join(f"{g['name']} {pct(g['early'])} to {pct(g['late'])}" for g in G)
-    return fig(''.join(o), f'0 0 {W} {H}', f'{grew["name"]} moved most: {pct(grew["early"])} early in the year, {pct(grew["late"])} lately.', alt)
+    return fig(''.join(o), f'0 0 {W} {H}', f'{grew["name"]} moved most: {pct(grew["early"])} early in the window, {pct(grew["late"])} lately.', alt)
 
-OPUS_INPUT = 5.0  # dollars per million input tokens, Claude Opus 5.5 (the price table in Token Optimizer's measure.py)
+OPUS_INPUT = 5.0  # reference frontier input price per million tokens (Token Optimizer measure.py)
 RECALL_URL = 'https://total-recall.dev'
 
 def big(n):
@@ -464,15 +589,15 @@ def big(n):
     if n >= 1e6: return f'{n / 1e6:.1f} million'
     return f'{n:,.0f}'
 
-def memory_banner(meta):
+def memory_banner(meta, snap=False):
     """The person's own history against asking a memory for it. Real numbers only: their files' size on disk, and,
     when Total Recall is installed, one search it actually ran on this machine. No number is ever a placeholder."""
     raw = meta.get('scored_raw_bytes') or 0
     if raw < 1e6: return ''
     tok = raw / 4; cost = tok / 1e6 * OPUS_INPUT; n = meta.get('scored_sessions') or meta.get('sessions') or 0
     cost_s = f'${cost:,.0f}' if cost < 1000 else f'${round(cost, -2):,.0f}'
-    left = (f'<div class="mcol"><p class="mlab">Reading these {n:,} sessions back yourself</p><p class="mbig"><span class="tape">{big(tok)} tokens</span></p>'
-            f'<p class="mlab">about {cost_s} at Opus input prices, for every question you ask</p></div>')
+    left = (f'<div class="mcol"><p class="mlab">Raw log size of these {n:,} sessions on disk</p><p class="mbig"><span class="tape">~{big(tok)} tokens</span></p>'
+            f'<p class="mlab">estimated from raw session files (including tool outputs and formatting), about {cost_s} at reference frontier input rates (${OPUS_INPUT:g}/M) to re-read in full</p></div>')
     rc = meta.get('recall')
     if rc and rc.get('tokens'):
         fast = f' in {rc["seconds"]:g} seconds' if rc.get('seconds') is not None and rc['seconds'] <= 30 else ''
@@ -483,15 +608,16 @@ def memory_banner(meta):
     else:
         right = ('<div class="mcol"><p class="mlab">Asking Total Recall instead</p><p class="mbig"><span class="tape">up to 97% fewer</span></p>'
                  '<p class="mlab">tokens than reading everything, on its published benchmark, with 98% on LongMemEval.</p></div>')
-        head = f'Your year is {raw / 1e9:.1f} GB of history. Give your agents a memory for it.' if raw >= 1e9 else 'Give your agents a memory for all of this.'
+        span_word = 'snapshot' if snap else 'year'
+        head = f'Your {span_word} is {raw / 1e9:.1f} GB of raw logs. Give your agents a memory for it.' if raw >= 1e9 else 'Give your agents a memory for all of this.'
     return (f'<section class="memory"><h2>{E(head)}</h2><div class="mrow">{left}{right}</div>'
             f'<p>Loopback read your history once to write this. <b>Total Recall</b> keeps it, locally, and brings the right moment back to Claude Code, '
             f'Codex and Hermes on its own, before you think to ask. Nothing leaves your machine, and it costs no tokens until it recalls something.</p>'
             f'<p class="mcta"><a href="{RECALL_URL}" rel="noopener" target="_blank">Get Total Recall at total-recall.dev</a></p>'
-            f'<p class="thin">Measured while this report was built: your session files\' size on disk, at about 4 characters a token, priced at '
-            f'${OPUS_INPUT:g} per million input tokens.</p></section>')
+            f'<p class="thin">Measured while this report was built from raw session log size on disk (including tool outputs and JSON markup, not just conversation text), '
+            f'estimated at 4 characters a token and priced at a reference rate of ${OPUS_INPUT:g} per million input tokens.</p></section>')
 
-def scorecard(agg, proof=None):
+def scorecard(agg, proof=None, snap=False):
     out = []
     for g in agg['groups']:
         rows = ''
@@ -499,18 +625,20 @@ def scorecard(agg, proof=None):
             if not h['enough']:
                 rows += f'<div class="hab"><span>{E(h["name"])}</span><span class="thin">too few cases</span><span class="n">–</span></div>'; continue
             t = h['trend']; arrow = ''
-            if t.get('early') is not None and t.get('late') is not None:
+            if not snap and t.get('early') is not None and t.get('late') is not None:
                 d = t['late'] - t['early']; arrow = ' ↑' if d > 0.1 else (' ↓' if d < -0.1 else '')
             rows += f'<div class="hab"><span>{E(h["name"])}</span><span class="m"><i style="width:{100 * h["strict"]:.0f}%"></i></span><span class="n">{pct(h["strict"])}{arrow}</span></div>'
         lt, ln = g.get('late'), g.get('late_n') or 0
-        if lt is not None and ln >= 10 and g['strict'] is not None:  # where they are now leads; the year average is context
+        if not snap and lt is not None and ln >= 10 and g['strict'] is not None:  # where they are now leads; the year average is context
             lp = agg.get('periods', {}).get('late') or ['', '']
-            when = f'{mname(lp[0][:7])} to {mname(lp[1][:7])}' if lp[0] else 'your most recent months'
+            when = _period_label(lp) if lp[0] else 'your most recent months'
             head = f'<div class="big">{pct(lt)}</div><p class="sys">{E(when)}, {ln} chances judged</p><div class="avg"><span>Year average</span><b>{pct(g["strict"])}</b></div>'
         else:
-            head = f'<div class="big">{pct(g["strict"])}</div><p class="sys">across the year</p>'
+            head = f'<div class="big">{pct(g["strict"])}</div><p class="sys">{"across this snapshot" if snap else "across the year"}</p>'
         out.append(f'<div class="card"><h3>{E(g["name"])}</h3><p class="thin">{E(g["tagline"])}</p>{head}{rows}</div>')
-    return '<div class="cards">' + ''.join(out) + '</div><p class="thin">Big number: your most recent months. Bars: each habit across the whole year, with ↑ or ↓ when it moved more than 10 points between your first months and your latest.</p>'
+    note = ('Bars: each habit across this snapshot.' if snap
+            else 'Big number: your most recent months. Bars: each habit across the whole year, with ↑ or ↓ when it moved more than 10 points between your first months and your latest.')
+    return '<div class="cards">' + ''.join(out) + f'</div><p class="thin">{note}</p>'
 
 SITE = 'https://alexgreenshpun.com'
 SOCIALS = [('LinkedIn', 'https://linkedin.com/in/alexgreensh', '<rect x="2" y="2" width="20" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10v7M7 7v.01M11 17v-7M11 13a3 3 0 0 1 6 0v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'),
@@ -523,19 +651,24 @@ def credit():
             f'<div class="socials"><a href="{SITE}" rel="noopener" target="_blank">alexgreenshpun.com</a>{links}</div></footer>')
 
 def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
-    name = narr.get('name'); title = f'{name}\'s year with agents' if name else 'Your year with agents'
+    snap = is_snapshot(meta, proof, agg)
+    name = narr.get('name')
+    if snap: title = f'{name}\'s agent snapshot' if name else 'Your agent snapshot'
+    else: title = f'{name}\'s year with agents' if name else 'Your year with agents'
     hl = E(narr.get('headline', ''))
     if narr.get('headline_highlight') and E(narr['headline_highlight']) in hl:
         hl = hl.replace(E(narr['headline_highlight']), f'<span class="tape">{E(narr["headline_highlight"])}</span>', 1)
-    plates, strip, dropped = proof_section(proof, role)
+    plates, strip, dropped = proof_section(proof, role, snap)
     own = os.path.join(WORK_DIR, 'map.html')  # the person's own published version of this chart wins over ours
     pm, pmp = parallel_map(proof), parallel_map(proof, phone=True); pmap = ''
-    if os.path.exists(own): pmap = open(own).read()
+    if os.path.exists(own):
+        with open(own, encoding='utf-8', errors='replace') as fh: pmap = fh.read()
     elif pm:
         mo, nx, ny = pm[2][-1]; bd = proof['metrics']['agents_per_day'].get('busiest_day', {}).get(mo)
-        cap = (f'Where you sit on Nader Dabit\'s spectrum, one dot per month. Across: agents a day, every agent session including subagents'
+        cap = (f'Where you sit on Nader Dabit\'s spectrum (a 2x2 map comparing how many agents you run in parallel against how much finished work lands per token), one dot per month. '
+               f'Across: agents a day, every agent session including subagents'
                f'{f" (busiest day in {mname(mo)}: {bd:,})" if bd else ""}. Up: commits per million tokens the AI wrote. '
-               f'The corner is where his chart says to aim: many agents, and every token landing.')
+               f'The top-right corner is where the chart says to aim: many agents running, and every token landing.')
         pmap = (f'<figure class="plate"><div class="dsk">{svg(pm[0], pm[1], "Parallel map")}</div><div class="mob">{svg(pmp[0], pmp[1], "Parallel map")}</div>'
                 f'<figcaption>{E(cap)}</figcaption></figure>')
     quality = [p for k, p in plates if k == 'quality']; other = [p for k, p in plates if k != 'quality']
@@ -548,8 +681,9 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         recs += (f'<div class="rec"><div class="num">{i}</div><div><h3>{E(r["title"])}{f"<span class=tag>{lvl}</span>" if lvl else ""}</h3>'
                  f'<p>{E(r["why"])}</p><div class="try"><b>Try this:</b> {E(r["try"])}</div>'
                  f'<label><input type="checkbox" data-k="rec{i}"> I\'ll try this next week</label></div></div>')
-    g_rows = ''.join(f'<tr><td>{E(k)}</td><td>{E(v)}</td></tr>' for k, v in [
-        ('Window', f'{proof["window"][0]} to {proof["window"][1]}'),
+    hp = high_padding(proof)
+    g_list = [
+        ('Window', f'{proof["window"][0]} to {proof["window"][1]}' + (' (snapshot)' if snap else '')),
         ('Sources', ', '.join(meta.get('tools', [])) or 'see meta.json'),
         ('Cloud work', f'{meta.get("cloud_in", 0):,} Claude Code web sessions pulled down and counted. '
                        + (f'Not on this machine, so not counted: {", ".join(meta["cloud_missing"])}. If you work there a lot, your agents did more than this report shows.' if meta.get('cloud_missing') else 'No other cloud tools found.')),
@@ -563,14 +697,34 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         ('Too few cases', ', '.join(h['name'] for g in agg['groups'] for h in g['habits'] if not h['enough']) or 'none'),
         ('Not counted as you', f'{proof.get("harness_sessions", 0):,} sessions a test suite started; {proof.get("model_calls", 0):,} plain model calls (graders, evals, pings, memory indexing), counted for no one; {proof.get("system_started", 0):,} sessions your agents and automations started (their prompts are not counted as your messages)'),
         ('Notes', ' '.join(proof.get('notes', [])) or 'none'),
-        ('Memory comparison', (f'Your {meta.get("scored_sessions", 0):,} scored sessions take {meta.get("scored_raw_bytes", 0) / 1e9:.2f} GB on disk. '
+        ('Memory comparison', (f'Your {meta.get("scored_sessions", 0):,} scored sessions take {meta.get("scored_raw_bytes", 0) / 1e9:.2f} GB of raw log files on disk. '
                                + (f'One Total Recall search on this machine returned about {meta["recall"]["tokens"]:,} tokens; the faster of two timed runs took {meta["recall"]["seconds"]:g} seconds.'
                                   if (meta.get('recall') or {}).get('tokens') else 'Total Recall is not installed here, so its published benchmark is shown.'))
                               if meta.get('scored_raw_bytes') else 'not measured in this run'),
-        ('Privacy', 'Built on this computer from your own files. Nothing was uploaded.')])
+        ('Privacy', 'Built on this computer from your own files. Nothing was uploaded.')]
+    if hp:
+        g_list.insert(7, ('Padding left out', ', '.join(f'{mname(mo)}: {num(v)}%' for mo, v in hp)
+                          + ' (reports, logs, version bumps and chore commits excluded from work rates, guard G2)'))
+    g_rows = ''.join(f'<tr><td>{E(k)}</td><td>{E(v)}</td></tr>' for k, v in g_list)
     fonts = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&'
              'family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">') if web_fonts else ''
-    flow_svg = flow(agg).replace('<figure class="plate">', '<figure class="plate"><div class="dsk">', 1).replace('</svg><figcaption>', '</svg></div><div class="mob">' + flow_mobile(agg) + '</div><figcaption>', 1)
+    flow_svg = flow(agg, snap).replace('<figure class="plate">', '<figure class="plate"><div class="dsk">', 1).replace('</svg><figcaption>', '</svg></div><div class="mob">' + flow_mobile(agg, snap) + '</div><figcaption>', 1)
+    q_head = 'Quality snapshot' if snap else 'Did the work get better?'
+    q_intro = ('Quality numbers from this snapshot. Volume numbers sit apart, because more is not the same as better.' if snap
+               else 'Quality numbers first: things that went wrong, or got caught before they could. Volume numbers sit apart, because more is not the same as better.')
+    q_empty = ('<p>Not enough activity in this snapshot for quality metrics yet. Add more history to track quality over time.</p>' if snap
+               else '<p>No quality numbers had enough data in this window.</p>')
+    carry_body = ''.join(x for x in (pmap, ''.join(other)) if x)
+    carry_html = f'<h2>How much the agents carry</h2>\n{carry_body}' if carry_body else ''
+    missing_copy = (
+        'Counts built from phrases in your messages, like telling an assistant it got something wrong, measure how you write, and phrasing changes over time. '
+        'Every phrase-based number was read by hand first, and dropped or adjusted when the phrasing could not be trusted. '
+        'Charts that need git history, local automation, or three or more months of activity are left out when your files do not have them.'
+    ) if role == 'nondev' else (
+        'Counts built from labels, like commits titled "fix", measure how people wrote, and writing style changes over a year. '
+        'Every number like that was read by hand first, and dropped when the label could not be trusted. '
+        'Totals leave out reports, logs and version bumps. Fix counts are never shown as quality: more fixes can just mean your checks caught more before it shipped.'
+    )
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title>{fonts}<style>{CSS}</style></head><body>{DEFS}{'<div class="draft">DRAFT</div>' if draft else ''}<main>
 <div class="topbar"><span>Loopback</span><span>Created by <a href="{SITE}" rel="noopener" target="_blank">Alex Greenshpun</a></span></div>
@@ -582,24 +736,22 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 {flow_svg}
 <h2>Your six groups of habits</h2>
 <p>Each group is scored only on tasks where its habits had a real chance to show up. Short tasks that went fine are not counted against you.</p>
-{then_now(agg)}
-{scorecard(agg, proof)}
+{then_now(agg, snap)}
+{scorecard(agg, proof, snap)}
 <h2>What you do best</h2>
 {st or '<p>Not enough evidence yet to name a strength with confidence. Score more sessions for a sharper read.</p>'}{hi}
-{memory_banner(meta)}
-<h2>Did the work get better?</h2>
-<p>Quality numbers first: things that went wrong, or got caught before they could. Volume numbers sit apart, because more is not the same as better.</p>
-{''.join(quality) or '<p>No quality numbers had enough data in this window.</p>'}
+{memory_banner(meta, snap)}
+<h2>{E(q_head)}</h2>
+<p>{E(q_intro)}</p>
+{''.join(quality) or q_empty}
 <div class="vols">{strip}</div>
-<h2>How much the agents carry</h2>
-{pmap}
-{''.join(other)}
+{carry_html}
 {volume_plate.section(WORK_DIR)}
 <h2>Your next moves</h2>
 {recs}
 <h2>How we counted</h2>
 <table>{g_rows}</table>
-<details><summary>Why some numbers are missing</summary><p>Counts built from labels, like commits titled "fix", measure how people wrote, and writing style changes over a year. Every number like that was read by hand first, and dropped when the label could not be trusted. Totals leave out reports, logs and version bumps. Fix counts are never shown as quality: more fixes can just mean your checks caught more before it shipped.</p></details>
+<details><summary>Why some numbers are missing</summary><p>{E(missing_copy)}</p></details>
 {credit()}
 </main><script>document.querySelectorAll('input[data-k]').forEach(function(c){{var k='ayr-'+c.dataset.k;try{{c.checked=localStorage.getItem(k)==='1';c.onchange=function(){{localStorage.setItem(k,c.checked?'1':'0')}}}}catch(e){{}}}});</script>
 </body></html>'''
@@ -610,10 +762,11 @@ def main(a):
     global WORK_DIR; WORK_DIR = a.work
     meta = J(a.work, 'meta.json'); proof = J(a.work, 'proof.json'); agg = J(a.work, 'aggregate.json')
     narr = J(a.work, 'narrative.json'); spot = J(a.work, 'spotcheck.json', False)
-    errs = guards(a.work, proof, agg, narr, spot, a.draft)
     role = narr.get('role') or meta.get('role') or 'both'
+    errs = guards(a.work, proof, agg, narr, spot, a.draft, role)
     out = a.out or os.path.join(a.work, 'report.html')
-    open(out, 'w').write(page(meta, proof, agg, narr, spot, role, a.draft, a.web_fonts))
+    with open(out, 'w', encoding='utf-8') as fh:
+        fh.write(page(meta, proof, agg, narr, spot, role, a.draft, a.web_fonts))
     print(f'Report written: {out}')
     for e in errs: print('DRAFT, still open:', e)
 
