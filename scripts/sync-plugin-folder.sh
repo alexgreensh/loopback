@@ -17,6 +17,18 @@ for m in .agents/plugins/marketplace.json .codex-plugin/plugin.json .claude-plug
          LICENSE NOTICE assets/icon.png skills/loopback/SKILL.md agents/loopback-scorer.md; do
   [ -e "${ROOT}/${m}" ] || { echo "ERROR: missing ${m} (is ROOT right? ${ROOT})" >&2; exit 3; }
 done
+# WHY: a new module left untracked is silently skipped by ls-files, and the plugin ships without it (0.5.2 lost
+# recall_fill.py this way). Refuse until every file under skills/ and agents/ is tracked or ignored.
+untracked="$(cd "${ROOT}" && git ls-files --others --exclude-standard skills/ agents/ | grep -v -E '__pycache__|\.pyc$' || true)"
+[ -z "${untracked}" ] || { printf 'ERROR: untracked files would be left out of the plugin; git add or ignore them:\n%s\n' "${untracked}" >&2; exit 6; }
+# WHY: the README promises Python 3.9; newer syntax (a backslash inside an f-string) crashed the report on stock
+# macOS Python from 0.1.0 to 0.5.1. Parse every script with the oldest Python on this machine, if there is one.
+for old in python3.9 /usr/bin/python3; do
+  command -v "${old}" >/dev/null 2>&1 && "${old}" -c 'import sys; sys.exit(sys.version_info >= (3, 10))' 2>/dev/null || continue
+  (cd "${ROOT}" && git ls-files 'skills/*.py' | xargs "${old}" -c 'import ast, sys
+for f in sys.argv[1:]: ast.parse(open(f, encoding="utf-8").read(), f)') || { echo "ERROR: a script does not parse on Python 3.9 (above)" >&2; exit 7; }
+  break
+done
 NESTED="${ROOT}/plugins/loopback"; mkdir -p "${ROOT}/plugins"
 STAGE="$(mktemp -d "${ROOT}/plugins/.stage-XXXXXX")"; trap 'rm -rf "${STAGE}"' EXIT
 mkdir -p "${STAGE}/.codex-plugin" "${STAGE}/.claude-plugin" "${STAGE}/assets"
