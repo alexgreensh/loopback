@@ -37,7 +37,7 @@ An agent that cannot start subagents scores the packets itself, one at a time, r
 
 **6. Write the words.** Generic praise is how this report fails: a first tester saw "100%" on every card, read it as flattery, and couldn't follow the evidence lines. So pick the episodes first and read each one with `python3 scripts/aggregate.py --work WORK --show EP [EP ...]`. Then write `WORK/narrative.json` per `references/report.md`: a headline with one real task that shows it, 1 to 3 strengths as moments (no scores), and 3 to 5 next moves from `references/coaching.md`, each opening with the task where the gap showed. Then fact-check: rerun `--show` on every cited episode and confirm each clause, quote and outcome is in the session; cut what isn't. The build refuses grading words, uncited claims, quotes the person never typed, two cards on one task, and duplicate cards.
 
-**7. Build and open.** If the person already published their own parallel map (agents a day against output per token, Nader Dabit's spectrum), save that figure as `WORK/map.html`; the report shows it as-is and never redraws it. Then `python3 scripts/build_report.py --work WORK`. If it refuses, fix what it names and build again; use `--draft` only to preview. Open the file (`open` on Mac, `xdg-open` on Linux, `start` on Windows).
+**7. Build and open.** If the person already published their own parallel map (agents a day against output per token, Nader Dabit's spectrum), save that figure as `WORK/map.html`; the report shows it as-is and never redraws it. Then `python3 scripts/build_report.py --work WORK`. The report includes where they sit on Elad Gil's 99% / 1% / 0.0001% scale, from measured signals only, with climb moves for the weakest ones (`references/scale.md`); to tie those moves to real tasks, add `scale_moves` to `narrative.json` in step 6. If it refuses, fix what it names and build again; use `--draft` only to preview. Open the file (`open` on Mac, `xdg-open` on Linux, `start` on Windows).
 
 ## Hand it over
 In chat, three short lines: the headline, their strongest habit, and the first next move, then the file path. Mention anything left out and why (from "How we counted"). Offer one follow-up: a deeper run, or a second report in three months to compare.
@@ -49,8 +49,9 @@ In chat, three short lines: the headline, their strongest habit, and the first n
 
 ## Files
 - `references/habits.md`: the 26 habits in six groups, fairness rules, scorer output format
-- `references/guards.md`: the fourteen guards and which ones the scripts enforce
+- `references/guards.md`: the fifteen guards and which ones the scripts enforce
 - `references/sources.md`: what each tool's history holds, roles, windows
 - `references/coaching.md`: one move per habit, by level and role
 - `references/report.md`: narrative.json fields and how to write them
-- `scripts/collect.py`, `scripts/aggregate.py`, `scripts/proof.py`, `scripts/volume.py`, `scripts/volume_plate.py`, `scripts/build_report.py`
+- `references/scale.md`: Elad Gil's scale, the signals, cutoffs and reasoning behind the placement and climb moves
+- `scripts/collect.py`, `scripts/aggregate.py`, `scripts/proof.py`, `scripts/volume.py`, `scripts/volume_plate.py`, `scripts/scale.py`, `scripts/build_report.py`

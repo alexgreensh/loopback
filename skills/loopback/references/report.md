@@ -14,7 +14,8 @@ The reader is the person whose year this is. They know their own work better tha
   "story": "Two or three sentences: where they started, what changed, what the data says now.",
   "strengths": [{"habit": "T07", "title": "...", "text": "...", "evidence": ["<ep id>"]}],
   "highlights": [{"title": "...", "text": "One or two sentences, with its number.", "habit": "optional T-id"}],
-  "recs": [{"habit": "T25", "title": "...", "why": "...", "try": "...", "evidence": ["<ep id>"], "level": "new | pro"}]
+  "recs": [{"habit": "T25", "title": "...", "why": "...", "try": "...", "evidence": ["<ep id>"], "level": "new | pro"}],
+  "scale_moves": [{"signal": "team", "title": "...", "why": "...", "try": "...", "done": "...", "evidence": ["<ep id>"]}]
 }
 ```
 
@@ -45,6 +46,9 @@ Then `headline_example`: the task where that headline showed. When the headline 
 
 ## Next moves
 3 to 5, from `references/coaching.md`, each opening `why` with the task where the gap showed ("In the release-notes rewrite you accepted the draft on the agent's word...") and ending `try` with one step they can take on their next task like it.
+
+## Climb moves on Elad Gil's scale (optional)
+The scale section writes its own climb moves from the data, but those can name only a month and a number. `scale_moves` replaces them with moves tied to real tasks: pick the signals the section lists as lowest, open `why` with the task where that gap showed, and end with a `done` test the next run can check. Same checks as next moves, and never a "top N%" outside the range the section shows (guard G15). See `references/scale.md`.
 
 ## Voice
 A sharp friend who read their work: warm, direct, specific. Show, don't grade. Words that grade the person (perfect, near perfect, flawless, impressive, amazing, remarkable, excellent, outstanding, exceptional, brilliant) are refused by the build; replace each with what happened. Scores at 95% or above get one clause at most ("your briefs already carry what the agent can't see"); the words go where they can still change something. Name a habit the way the report does ("an independent final check", not "T23"). No em-dashes, no hype, no scolding, no names, clients, or secrets.

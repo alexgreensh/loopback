@@ -12,6 +12,7 @@ does not exist, or an em-dash in the narrative. Each refusal names the fix.
 import argparse, datetime, glob, html, json, math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import volume_plate  # noqa: E402
+import scale  # noqa: E402  (Elad Gil's scale: placement and climb moves)
 
 INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
 MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
@@ -150,7 +151,8 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
                 try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
                 except (ValueError, KeyError): pass
     blocks = _packet_blocks(work)
-    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {}, volume_plate.load(work) or {})
+    sc = scale.compute(work, proof, agg, J(work, 'meta.json', False) or {})
+    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {}, volume_plate.load(work) or {}, scale.numbers(sc))
     ex = narr.get('headline_example') or {}
     text_items = [(narr.get('headline', ''), []), (narr.get('story', ''), []), (ex.get('text', ''), ex.get('evidence') or [])]
     for r in narr.get('recs', []):
@@ -159,6 +161,7 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
     for h in narr.get('highlights', []) + narr.get('strengths', []):
         ev = h.get('evidence') or []
         text_items += [(h.get('title', ''), ev), (h.get('text', ''), ev)]
+    text_items += [(t, ev) for _, ti, w, tr, ev in scale.narrative_items(narr) for t in (ti, w, tr)]
     for t, ev in text_items:
         if '—' in t: errs.append(f'Em-dash in narrative text: "{t[:60]}". Use a comma or a full stop.')
         p = PRAISE.search(t)
@@ -190,12 +193,15 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
     for r in narr.get('recs', []):
         if r.get('habit') not in hab: errs.append(f'Recommendation "{r.get("title", "")[:40]}" names unknown habit {r.get("habit")}.')
         cited(f'Recommendation "{r.get("title", "")[:40]}"', r.get('evidence'), True)
+    for where, _, _, _, ev in scale.narrative_items(narr): cited(where, ev, True)
+    errs += scale.check(sc, narr)
     # The moment a card describes is its first cited episode; one task never carries two cards. Words in quotation
     # marks are the person's own: they must appear in what the person typed in the cited sessions, so an example
     # can't put words in their mouth or stitch two events into one.
     cards = [('headline_example', ex.get('text', ''), ex.get('evidence') or [])]
     cards += [(f'Strength "{x.get("title", "")[:40]}"', x.get('text', ''), x.get('evidence') or []) for x in narr.get('strengths', [])]
     cards += [(f'Recommendation "{r.get("title", "")[:40]}"', r.get('why', ''), r.get('evidence') or []) for r in narr.get('recs', [])]
+    cards += [(where, w, ev) for where, _, w, _, ev in scale.narrative_items(narr)]
     thin_eps = len(eps) < 5  # under 5 episodes, cross-card uniqueness cannot be satisfied alongside recs
     first, rec_first = {}, {}
     for where, text, ev in cards:
@@ -749,6 +755,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 <div class="vols">{strip}</div>
 {carry_html}
 {volume_plate.section(WORK_DIR)}
+{scale.section(scale.compute(WORK_DIR, proof, agg, meta), narr)}
 <h2>Your next moves</h2>
 {recs}
 <h2>How we counted</h2>

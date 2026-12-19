@@ -559,7 +559,8 @@ def extract(a):
             'cloud_in': sum(1 for r in recs if r.get('cloud')),
             'cloud_missing': [] if a.no_local else [n for n, sign in CLOUD_ONLY if os.path.exists(sign)],
             'first_session': min((r['start'] for r in recs), default=''), 'last_session': max((r['start'] for r in recs), default=''),
-            'raw_bytes': sum(r['raw_bytes'] for r in recs), 'raw_sized': sum(1 for r in recs if r['raw_bytes'])}
+            'raw_bytes': sum(r['raw_bytes'] for r in recs), 'raw_sized': sum(1 for r in recs if r['raw_bytes']),
+            'delegate_tools': sorted(deleg)}  # the scale section marks these tools as driven through agents
     if not a.no_local and not a.no_recall_probe: meta['recall'] = recall_probe()
     print(f'{len(recs)} sessions in window from {len({r["tool"] for r in recs})} tools -> {os.path.join(a.out, "sessions.jsonl")}')
     if copies: print(f'  {copies} sessions were full copies of others (forks, resumes); copied messages and actions are counted once')
