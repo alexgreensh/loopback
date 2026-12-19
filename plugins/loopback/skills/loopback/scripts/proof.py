@@ -214,7 +214,7 @@ def universal(work, months):
         for _, step in sorted(ev, key=lambda e: (e[0], e[1])): cur += step; top = max(top, cur)
         busy[d.isoformat()[:7]].append(top)
     for mo, L in busy.items():
-        if mo in m and len(L) >= 5: L.sort(); m[mo]['busy'] = L[int(len(L) * .9)]
+        if mo in m and len(L) >= 5: L.sort(); m[mo]['busy'] = L[int(len(L) * .9)]; m[mo]['parallel_all'] = L[len(L) // 2]
     per_day = collections.Counter()
     for r in sess:
         if r['month'] in m and not r.get('noise') and not (r.get('harness') or HARNESS.search(r.get('cwd') or '')): per_day[r['start'][:10]] += 1
@@ -362,6 +362,8 @@ def build(a):
     add('agents_per_day', 'Agents a day', 'map', series(u, lambda v: ratio(v['all_sessions'], v['days']) if v['days'] >= 5 else None), 'up',
         source='every agent session that ran, subagents included, averaged over active days',
         extra={'busiest_day': series(u, lambda v: v.get('busiest_day'))})
+    add('parallel_all', 'Agents running at the same moment, background ones included, on a typical day', 'context',
+        series(u, lambda v: v.get('parallel_all')), None, source='session logs incl. subagents, median of each day\'s peak')
     add('parallel', 'Sessions working at the same time, on a typical day', 'context',
         series(u, lambda v: v['parallel'] if v['active_days'] >= 5 else None), None, source='session logs, median of each day\'s peak')
     add('reuse', 'Saved skills, projects and commands used per 100 messages', 'habit', series(u, lambda v: ratio(v['skill_uses'], v['typed'], 100)), 'up', source='session logs')

@@ -36,7 +36,7 @@ A signal sits on the highest step whose cutoff it meets. Cutoffs are for top 10%
 | Hours your agents work for each hour of yours | adoption | `proof.json` attention, recent | 1.5 / 4 / 10 / 25 | Near 1 when the AI answers while you watch. Gil's chart has agent hours growing far faster than headcount; for one person the comparable number is agent time per human hour. 25 is a working day of agents for 20 minutes of steering. |
 | Good habits you keep when they matter | habit | `aggregate.json` overall.late (all habits, last third); for a snapshot the mean of group scores | 50 / 65 / 78 / 88 % | Acceleration without the habits is speed, not the 1% working (G8). System-applied checks count (G4, `system_gates.py`). |
 | Sessions your agents start, not you | orchestration | `proof.json` autonomy, recent | 10 / 40 / 70 / 90 % | A chat user starts every session. Most work agent-started marks Gil's 1%. |
-| Agents working at once on a typical day | orchestration | `proof.json` parallel (median of each day's peak), median of recent months | 2 / 4 / 7 / 10 | Gil's swarm chart counts agent hours in teams of 10+. |
+| Agents running at the same moment on a typical day, background ones included | orchestration | `proof.json` parallel_all (median of each day's peak, subagents and launched sessions counted; falls back to parallel), shown with agents_per_day | 2 / 4 / 7 / 10 | Gil's swarm chart counts agent hours in teams of 10+. Alex 2026-12-19: the old count left out the agents her orchestrators run, so it read 8. |
 | How soon you start using a new model | adoption | `models.json` from `scripts/model_adoption.py`: median days from a model's public launch to its first use in the logs (Claude Code and Codex). Needs 3+ models launched after the logs begin | 90 / 30 / 14 / 7 days (fewer is better) | Gil: the 99% are "living in the world of a year or two ago", the 1% "living in today". A quarter behind is already ahead of most; a week is "today". Fewer than 3 measurable models, or the step not run: listed under "Not measured", and no model move is shown. |
 
 ### Where the cutoffs come from, and how much they matter
@@ -90,3 +90,8 @@ They go through every narrative check (cited episodes, numbers, grading words, o
 
 ## Changing a cutoff or a move
 Edit `SIGNALS` in `scripts/scale.py` and the table above together, with the reason; edit moves in `scripts/scale_moves.py`. Run `python3 -m unittest discover -s tests`, then rebuild a real work folder and a chat-heavy one and check the placement and moves moved for the reason you meant.
+
+
+## A practice the person's system already runs
+
+A habit move is hidden when the person's own tools ran that check in 20 or more sessions (reviewer agents, done-gates, briefs with a done section, in the session or one it launched; `scale_personal.system_runs`). The habit rate can still read low, because the scorer cannot see every run; that is a coverage gap, not a missing habit. Added 2026-12-19 after "have agents check each other" was shown to someone whose orchestrator does it every time.

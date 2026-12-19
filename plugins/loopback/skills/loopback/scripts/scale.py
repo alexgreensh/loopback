@@ -34,7 +34,7 @@ SIGNALS = [
     ('attention', 'Hours your agents work for each hour of yours', (1.5, 4, 10, 25), 'adoption'),
     ('habits', 'Good habits you keep when they matter', (50, 65, 78, 88), 'habit'),
     ('agent_started', 'Sessions your agents start, not you', (10, 40, 70, 90), 'orchestration'),
-    ('swarm', 'Agents working at once on a typical day', (2, 4, 7, 10), 'orchestration'),
+    ('swarm', 'Agents running at the same moment on a typical day, background ones included', (2, 4, 7, 10), 'orchestration'),
     ('model_lag', 'How soon you start using a new model', (90, 30, 14, 7), 'adoption'),
 ]
 LOWER = {'model_lag'}  # days after launch: fewer is better
@@ -135,10 +135,12 @@ def compute(work, proof=None, agg=None, meta=None):
         got.append(_sig('agent_started', v, pc(v)))
     else: missing.append(('agent_started', 'no session-start data'))
 
-    r = _recent(M.get('parallel'), months)
+    r = _recent(M.get('parallel_all'), months) or _recent(M.get('parallel'), months)  # subagents count: they are agents working for you
     if r:
         vs = sorted(x for _, x in r); v = vs[len(vs) // 2]
-        got.append(_sig('swarm', v, fmt(v)))
+        sd = _recent(M.get('agents_per_day'), months)  # Alex 2026-12-19: '8' alone read as 8 sessions a day
+        sdv = sorted(x for _, x in sd)[len(sd) // 2] if sd else None
+        got.append(_sig('swarm', v, fmt(v) + (f', out of {about(sdv)} a day' if sdv else '')))
     else: missing.append(('swarm', 'could not be measured'))
 
     mdl = scale_personal.models(work)
@@ -151,7 +153,7 @@ def compute(work, proof=None, agg=None, meta=None):
     td = scale_personal.team_days(work)
     out = {'signals': got, 'missing': missing, 'placed': len(got) >= 3, 'meaning': _meaning(got, vol, full),
            'personal': {'steered': scale_personal.steered_job(work), 'team': td is not None and td >= TEAM_DAYS,
-                        'team_days': td}}
+                        'team_days': td, 'system': scale_personal.system_runs(work)}}
     out['habits'] = {h['id']: (h.get('trend') or {}).get('late') if (h.get('trend') or {}).get('late') is not None else h.get('strict')
                      for g in agg.get('groups') or [] for h in g.get('habits') or [] if h.get('enough')}
     place(out)
@@ -202,7 +204,8 @@ def range_label(res):
 
 
 # ---------- how to climb ---------------------------------------------------------------------------------------
-HABIT_MARGIN = 0.05  # system credit is about 88% right (hand audit): a habit must clear the line by this much to hide its move
+HABIT_MARGIN = 0.05  # system credit is about 80% right (hand audit, 32 of 40): a habit must clear the line by this much to hide its move
+SYS_PRACTICE = 20  # the person's system ran this check in 20+ sessions: they have the practice, so never tell them to start it
 DONE_HABIT = 0.6  # a habit applied, by the person or their system, in 60%+ of its chances lately counts as done
 
 
@@ -220,6 +223,7 @@ def already(m, target, by, habits=None, personal=None):
     if m.get('done_if') and (personal or {}).get(m['done_if']): return True
     if s and s['rung'] >= target: return True
     if m.get('habit') and (habits or {}).get(m['habit'], 0) >= DONE_HABIT + HABIT_MARGIN: return True
+    if m.get('habit') and ((personal or {}).get('system') or {}).get(m['habit'], 0) >= SYS_PRACTICE: return True
     return any(by.get(k) and by[k]['rung'] >= v for k, v in (m.get('skip') or {}).items())
 
 

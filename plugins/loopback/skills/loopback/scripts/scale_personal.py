@@ -71,3 +71,23 @@ def team_days(work, size=10, days=90):
 
 def _hours(a, b):
     return (dt.datetime.fromisoformat(b[:19]) - dt.datetime.fromisoformat(a[:19])).total_seconds() / 3600
+
+
+SESSION_GIVES = {'review': ('T23',), 'done_gate': ('T06', 'T25'), 'done_brief': ('T06',)}
+DELEGATE_GIVES = {'review': ('T23',), 'done_brief': ('T06',), 'self_check': ('T25',)}
+
+
+def system_runs(work):
+    """{habit: sessions} where the person's own system ran that check (a reviewer agent, a done-gate, a brief with a
+    done section, in the session or in one it launched). A practice their tools run again and again is one they
+    already have: a low habit rate next to it means the scorer could not see every run, not a missing habit
+    (Alex, 2026-12-19: 'have agents check each other' was shown to someone whose orchestrator does it every time)."""
+    out = collections.defaultdict(set)
+    for sid, g in ((_load(work, 'system_gates.json') or {}).get('sessions') or {}).items():
+        for kind, hs in SESSION_GIVES.items():
+            if g.get(kind):
+                for h in hs: out[h].add(sid)
+    for sid, gs in ((_load(work, 'delegate_links.json') or {}).get('gates') or {}).items():
+        for x in gs:
+            for h in DELEGATE_GIVES.get(x.get('kind'), ()): out[h].add(sid)
+    return {h: len(s) for h, s in out.items()}
