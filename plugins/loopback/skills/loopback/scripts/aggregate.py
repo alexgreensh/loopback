@@ -11,6 +11,7 @@ handed that check to their system) as applied. Declined habits are reported, nev
 episodes overall and 8 per period before it is called a strength, a weakness, or a trend (guard G6).
 """
 import argparse, collections, datetime, glob, json, os, random, re, sys
+import system_gates
 
 GROUPS = [
     ('intent', 'Intent', 'What you want, and what\'s off limits', ['T01', 'T02', 'T05']),
@@ -198,6 +199,7 @@ def score(c):
 
 def main(a):
     eps = load(a.work, write=not (a.spotcheck or a.show))
+    gated = system_gates.apply(a.work, eps)  # checks the person's orchestrator ran for them (guard G4)
     if a.spotcheck:
         random.seed(); pick = random.sample(eps, min(a.spotcheck, len(eps)))
         for e in pick:
@@ -286,13 +288,14 @@ def main(a):
            'groups': groups, 'strengths': [{**x, 'examples': examples(x['id'], 'applied')} for x in strengths],
            'growth': [{**x, 'examples': examples(x['id'], 'missed')} for x in growth], 'flow': flow, 'flow_late': flow_late,
            'kinds': dict(kinds.most_common()), 'tools': dict(tools.most_common()),
-           'thin': [x['id'] for x in habits.values() if not x['enough']], 'via': dict(VIA), 'overall': overall}
+           'thin': [x['id'] for x in habits.values() if not x['enough']], 'via': dict(VIA), 'overall': overall, 'system_gates': gated}
     out['scorer_check'] = sc = scorer_check(a.work)
     with open(os.path.join(a.work, 'aggregate.json'), 'w', encoding='utf-8') as fh:
         json.dump(out, fh, indent=1)
     for x in sc['failed']:
         print(f"  SCORER CHECK FAILED {x['batch']}: {x['why']}. Rescore that packet with references/habits.md rule 10 in the brief, then aggregate again.")
     print(f'aggregate.json: {n} episodes from {out["sessions"]} sessions, {lo} to {hi}.')
+    if gated: print('  system-applied (review agents and done-gates your system ran):', ', '.join(f'{NAMES[h]} {n}' for h, n in sorted(gated.items())))
     for g in groups: print(f"  {g['name']:14} strict {g['strict']}  system-aware {g['system']}")
     print('  strengths:', ', '.join(x['name'] for x in strengths) or 'none with enough evidence')
     print('  growth:', ', '.join(x['name'] for x in growth))
