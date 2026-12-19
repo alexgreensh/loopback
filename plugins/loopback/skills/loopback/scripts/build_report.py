@@ -698,7 +698,8 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         ('Scored', f'{agg["episodes"]:,} tasks from ' + (f'all {meta.get("scored_sessions", agg["sessions"]):,} scoreable sessions'
                  if meta.get('coverage') == 'all' else f'{meta.get("scored_sessions", agg["sessions"])} of {meta.get("pool_size", "?")} scoreable sessions, sampled')
                  + ', judged against 26 habits'),
-        ('Credited to your system', f'{agg.get("via", {}).get("system", 0)} habit calls came from your standing rules, skills or memory, and {agg.get("via", {}).get("other-session", 0)} from checks you ran in other sessions on the same work'),
+        ('Credited to your system', f'{agg.get("via", {}).get("system", 0)} habit calls came from your standing rules, skills or memory, and {agg.get("via", {}).get("other-session", 0)} from checks you ran in other sessions on the same work'
+                   + (f'; {(agg.get("system_gates") or {}).get("from_delegates")} checks were done by sessions your system launched in other tools' if (agg.get("system_gates") or {}).get("from_delegates") else '')),
         ('Judge check', f'{spot["agreed"]} of {spot["checked"]} re-judged habits agreed with the scorer' if spot else 'not done (draft)'),
         ('Label check', '; '.join(f'{m["label"]}: {m["handcheck"]}' for m in proof['metrics'].values() if m['label_based']) or 'none needed'),
         ('Left out', '; '.join(dropped) or 'nothing failed its checks'),

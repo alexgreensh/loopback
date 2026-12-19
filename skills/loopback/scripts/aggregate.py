@@ -295,7 +295,8 @@ def main(a):
     for x in sc['failed']:
         print(f"  SCORER CHECK FAILED {x['batch']}: {x['why']}. Rescore that packet with references/habits.md rule 10 in the brief, then aggregate again.")
     print(f'aggregate.json: {n} episodes from {out["sessions"]} sessions, {lo} to {hi}.')
-    if gated: print('  system-applied (review agents and done-gates your system ran):', ', '.join(f'{NAMES[h]} {n}' for h, n in sorted(gated.items())))
+    if gated: print('  system-applied (review agents and done-gates your system ran):', ', '.join(f'{NAMES[h]} {n}' for h, n in sorted(gated.items()) if h in NAMES)
+                     + (f'; {gated["from_delegates"]} of them by sessions your system launched' if gated.get('from_delegates') else ''))
     for g in groups: print(f"  {g['name']:14} strict {g['strict']}  system-aware {g['system']}")
     print('  strengths:', ', '.join(x['name'] for x in strengths) or 'none with enough evidence')
     print('  growth:', ', '.join(x['name'] for x in growth))

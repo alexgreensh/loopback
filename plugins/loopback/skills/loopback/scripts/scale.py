@@ -11,7 +11,7 @@ Every cutoff is a judgment call. They live in SIGNALS below and are argued in re
 together. Standard library only, Python 3.9.
 """
 import html, json, math, os, re
-import scale_moves
+import scale_moves, scale_personal
 
 E = html.escape
 MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -35,8 +35,9 @@ SIGNALS = [
     ('habits', 'Good habits you keep when they matter', (50, 65, 78, 88), 'habit'),
     ('agent_started', 'Sessions your agents start, not you', (10, 40, 70, 90), 'orchestration'),
     ('swarm', 'Agents working at once on a typical day', (2, 4, 7, 10), 'orchestration'),
-    ('model_lag', 'How fast you move to a new model', None, 'adoption'),
+    ('model_lag', 'How soon you start using a new model', (90, 30, 14, 7), 'adoption'),
 ]
+LOWER = {'model_lag'}  # days after launch: fewer is better
 NAME = {s[0]: s[1] for s in SIGNALS}
 
 
@@ -56,10 +57,10 @@ def label(i): return RUNGS[i][0]
 def low(t): return t[:1].lower() + t[1:]
 
 
-def rung(value, cuts):
+def rung(value, cuts, lower=False):
     r = 0
-    for c in cuts:
-        if c is None or value < c: break
+    for c in cuts or ():
+        if c is None or (value > c if lower else value < c): break
         r += 1
     return r
 
@@ -72,7 +73,7 @@ def _recent(metric, months, n=3):
 
 def _sig(sid, value, show, **extra):
     s = next(x for x in SIGNALS if x[0] == sid)
-    d = dict(id=sid, name=s[1], cuts=s[2], kind=s[3], value=value, show=show, rung=rung(value, s[2]))
+    d = dict(id=sid, name=s[1], cuts=s[2], kind=s[3], value=value, show=show, rung=rung(value, s[2], sid in LOWER))
     d.update(extra)
     return d
 
@@ -140,16 +141,31 @@ def compute(work, proof=None, agg=None, meta=None):
         got.append(_sig('swarm', v, fmt(v)))
     else: missing.append(('swarm', 'could not be measured'))
 
-    missing.append(('model_lag', 'Loopback does not record which model each session used yet'))
+    mdl = scale_personal.models(work)
+    if mdl:
+        v = mdl['lag_days']
+        got.append(_sig('model_lag', v, 'on launch day, for most new models' if v <= 1 else f'about {round(v)} days after launch',
+                        models=mdl['measured']))
+    else: missing.append(('model_lag', 'the model step was not run, or fewer than three new models showed up'))
 
+    td = scale_personal.team_days(work)
+    out = {'signals': got, 'missing': missing, 'placed': len(got) >= 3, 'meaning': _meaning(got, vol, full),
+           'personal': {'steered': scale_personal.steered_job(work), 'team': td is not None and td >= TEAM_DAYS,
+                        'team_days': td}}
+    out['habits'] = {h['id']: (h.get('trend') or {}).get('late') if (h.get('trend') or {}).get('late') is not None else h.get('strict')
+                     for g in agg.get('groups') or [] for h in g.get('habits') or [] if h.get('enough')}
+    place(out)
+    return out
+
+
+def place(out):
+    """Set counted, point, low and high on a compute() result from its signals' rungs (scale_sensitivity reuses it)."""
+    got = out['signals']
     # One signal never pulls the placement up alone: each counts at most one step above the middle of the others.
     for s in got:
         others = sorted(x['rung'] for x in got if x is not s)
         mid = others[(len(others) - 1) // 2] if others else s['rung']
         s['counted'] = min(s['rung'], mid + 1)
-    out = {'signals': got, 'missing': missing, 'placed': len(got) >= 3, 'meaning': _meaning(got, vol, full)}
-    out['habits'] = {h['id']: (h.get('trend') or {}).get('late') if (h.get('trend') or {}).get('late') is not None else h.get('strict')
-                     for g in agg.get('groups') or [] for h in g.get('habits') or [] if h.get('enough')}
     if out['placed']:
         rs = sorted(s['counted'] for s in got); n = len(rs)
         out.update(point=rs[(n - 1) // 2],  # an even count takes the lower middle: when in doubt, place lower
@@ -186,16 +202,24 @@ def range_label(res):
 
 
 # ---------- how to climb ---------------------------------------------------------------------------------------
+HABIT_MARGIN = 0.05  # system credit is about 88% right (hand audit): a habit must clear the line by this much to hide its move
 DONE_HABIT = 0.6  # a habit applied, by the person or their system, in 60%+ of its chances lately counts as done
 
 
-def already(m, target, by, habits=None):
-    """True when the person's numbers show they already do what move m asks: its own signal reaches the step the
-    move aims at, a signal named in its skip map reaches that signal's step, or the habit it asks for is already
-    applied most of the time (checks the person's system ran count, see system_gates.py)."""
+TEAM_DAYS = 4     # ten or more launched sessions on one ask, on four or more days in the last 90: teams are routine
+
+
+def already(m, target, by, habits=None, personal=None):
+    """True when the move must not be shown: the person's numbers show they already do what it asks (its own
+    signal reaches the step it aims at, a skip signal reaches its step, the habit it asks for is applied most of the
+    time by them or their system, or a personal fact in done_if is true), or it cannot be checked (needs: its signal
+    was not measured; when: a signal has not reached its step yet)."""
     s = by.get(m.get('signal'))
+    if m.get('needs') and not s: return True
+    if any(not by.get(k) or by[k]['rung'] < v for k, v in (m.get('when') or {}).items()): return True
+    if m.get('done_if') and (personal or {}).get(m['done_if']): return True
     if s and s['rung'] >= target: return True
-    if m.get('habit') and (habits or {}).get(m['habit'], 0) >= DONE_HABIT: return True
+    if m.get('habit') and (habits or {}).get(m['habit'], 0) >= DONE_HABIT + HABIT_MARGIN: return True
     return any(by.get(k) and by[k]['rung'] >= v for k, v in (m.get('skip') or {}).items())
 
 
@@ -209,13 +233,14 @@ def moves(res, n=4):
         s = by.get(m['signal'])
         if not s: return (9, 9)
         nxt = s['cuts'][s['rung']] if s['rung'] < 4 and s['cuts'][s['rung']] else None
+        if nxt and s['id'] in LOWER: return (s['rung'], nxt / max(s['value'], 0.5))
         return (s['rung'], s['value'] / nxt if nxt else 9)
     p = res['point']; out, seen = [], set()
     for r in range(p, 5):
         take = n - 1 if r == p else n
         for m in sorted(scale_moves.BANK[r], key=key):
             if len(out) >= n or take <= 0: break
-            if m['title'] in seen or already(m, min(r + 1, 4), by, res.get('habits')): continue
+            if m['title'] in seen or already(m, min(r + 1, 4), by, res.get('habits'), res.get('personal')): continue
             out.append(m); seen.add(m['title']); take -= 1
     return out
 
@@ -225,6 +250,15 @@ TOP = re.compile(r'\btop\s+(0?\.\d+|\d+(?:\.\d+)?)\s*%', re.I)
 SIG_IDS = {s[0] for s in SIGNALS}
 # Text a person would not say to a friend: command flags, backticks, file names, snake_case, exit codes.
 CODEISH = re.compile(r'(?<![\w-])--?[a-z][\w-]+|`|\b[\w-]+\.(?:json|jsonl|md|py|sh|js|ts|html|yml|yaml|toml|txt|csv)\b|\b[a-z]+_[a-z_]+\b|\bexit code\b', re.I)
+
+
+def detail(m, res):
+    """One personal line under a move, from the person's own data, or ''."""
+    st = (res.get('personal') or {}).get('steered')
+    if m.get('detail') == 'steered' and st:
+        return (f'Lately that is {st["words"]}: about {fmt(st["msgs_per_task"])} of your messages for each task, '
+                f'{st["share"]}% of all the messages you typed.')
+    return ''
 
 
 def narrative_items(narr):
@@ -265,6 +299,7 @@ def check(res, narr):
             errs.append(f'Climb move "{m.get("title", "")[:40]}" names unknown signal {m.get("signal")}; use one of {", ".join(sorted(SIG_IDS))}.')
     items = [(w, t) for w, ti, fr, dn, _ in narrative_items(narr) for t in (ti, fr, dn)]
     items += [(f'Built-in move "{m["title"][:40]}"', m[k]) for bank in scale_moves.BANK for m in bank for k in ('title', 'frees', 'done')]
+    items += [(f'Built-in move "{m["title"][:40]}"', detail(m, res)) for bank in scale_moves.BANK for m in bank if detail(m, res)]
     return errs + plain_errors(items)
 
 
@@ -314,7 +349,8 @@ def section(res, narr=None):
     own = (narr or {}).get('scale_moves') or []
     mv = own or moves(res)
     cards = ''.join(f'<div class="rec"><div class="num">{i}</div><div><h3>{E(m.get("title", ""))}</h3>'
-                    f'<div class="try"><b>Frees you:</b> {E(m.get("frees", ""))}</div>'
+                    + (f'<p class="sc-mv">{E(detail(m, res))}</p>' if detail(m, res) else '')
+                    + f'<div class="try"><b>Frees you:</b> {E(m.get("frees", ""))}</div>'
                     + (f'<p class="sc-mv"><b>You\'ll know it worked when:</b> {E(m["done"])}</p>' if m.get('done') else '') + '</div></div>'
                     for i, m in enumerate(mv, 1))
     how = ('<details><summary>How this is worked out</summary><p>Each signal comes from this report\'s own numbers and sits on a step by fixed cutoffs; '
