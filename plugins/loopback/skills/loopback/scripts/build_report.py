@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Build the report: one self-contained HTML file, opened from disk, nothing loaded from the web. Standard library only.
 
-  build_report.py --work WORK [--out FILE] [--draft] [--web-fonts]
+  build_report.py --work WORK [--out FILE] [--draft] [--web-fonts] [--site URL]
 
 Reads meta.json, proof.json, aggregate.json, spotcheck.json and narrative.json from WORK. Refuses to build (unless
 --draft, which stamps every page DRAFT) when a guard is open: a label-based number without its hand-check, a missing
 judge spot-check, a number in the narrative that no data file contains, a recommendation citing an episode that
 does not exist, or an em-dash in the narrative. Each refusal names the fix.
 --web-fonts loads Outfit and JetBrains Mono from Google Fonts when the file is opened (a font request, no data).
+--site adds a sticky link to the person's own website (or set "site" in narrative.json or meta.json); none by default.
 """
 import argparse, datetime, glob, html, json, math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import volume_plate  # noqa: E402
 import scale  # noqa: E402  (Elad Gil's scale: placement and climb moves)
+import report_nav  # noqa: E402  (section menu, folded reference blocks, the person's own site link)
 
 INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
 MONO = 'font-family="JetBrains Mono, ui-monospace, Menlo, monospace"'
@@ -133,7 +135,9 @@ QUOTE = re.compile(r'["\u201c]([^"\u201d]{12,})["\u201d]')
 
 def guards(work, proof, agg, narr, spot, draft, role='both'):
     errs = []
-    for k, m in proof['metrics'].items():
+    for k, m in proof['metrics'].items():  # a metric added to proof.json by hand, not through proof.py, lacked these and crashed the build
+        gone = [f for f in ('label', 'values', 'label_based', 'handcheck') if f not in m]
+        if gone: sys.exit(f'proof.json metric "{k}" is missing {", ".join(gone)}. Rerun proof.py, or give it the fields proof.py add() writes.')
         if m['label_based'] and m['handcheck'] == 'missing' and _metric_renders(k, m, role):
             errs.append(f'"{m["label"]}" is label-based and not hand-checked yet. Read {os.path.join(work, "handcheck")}, set "ok" on each line, run proof.py --apply-handcheck.')
     if not spot:
@@ -369,8 +373,10 @@ def flow_mobile(agg, snap=False):
     if F.get('looped_back'): notes.append(loop_note(F['looped_back']))
     if (F.get('orchestrated') or 0) >= 0.05: notes.append(f'{pct(F["orchestrated"])} of tasks handed work to other agents')
     if F.get('independent_check') is not None: notes.append(f'{CHECK_NOTE}: {pct(F["independent_check"])}')
-    for j, n in enumerate(notes): o.append(f'<text x="20" y="{y + j * 26}" font-size="16" font-weight="600" {SANS} fill="{INK}">{E(n)}</text>')
-    H = y + len(notes) * 26 + 10
+    for n in notes:  # a phone-width line holds about 44 characters; longer notes ran off the edge and were clipped
+        for ln in wrap(n, 44): o.append(f'<text x="20" y="{y}" font-size="16" font-weight="600" {SANS} fill="{INK}">{E(ln)}</text>'); y += 22
+        y += 8
+    H = y + 4
     return svg(''.join(o), f'0 0 {W} {H}', 'Six steps of a task: ' + ', '.join(f"{g['name']} {pct(now(g, snap))}" for g in G))
 
 # ---------- monthly bar plate (same look as the essay plates) --------------------------------------------------
@@ -622,8 +628,8 @@ def memory_banner(meta, snap=False):
             f'<p>Loopback read your history once to write this. <b>Total Recall</b> keeps it, locally, and brings the right moment back to Claude Code, '
             f'Codex and Hermes on its own, before you think to ask. Nothing leaves your machine, and it costs no tokens until it recalls something.</p>'
             f'<p class="mcta"><a href="{RECALL_URL}" rel="noopener" target="_blank">Get Total Recall at total-recall.dev</a></p>'
-            f'<p class="thin">Measured while this report was built from raw session log size on disk (including tool outputs and JSON markup, not just conversation text), '
-            f'estimated at 4 characters a token and priced at a reference rate of ${OPUS_INPUT:g} per million input tokens.</p></section>')
+            + report_nav.fold('How these tokens were measured', f'<p class="thin">Measured while this report was built from raw session log size on disk (including tool outputs and JSON markup, not just conversation text), '
+                              f'estimated at 4 characters a token and priced at a reference rate of ${OPUS_INPUT:g} per million input tokens.</p>') + '</section>')
 
 def scorecard(agg, proof=None, snap=False):
     out = []
@@ -658,7 +664,7 @@ def credit():
     return (f'<footer class="credit"><p>Created by <b>Alex Greenshpun</b>. Visit <a href="{SITE}" rel="noopener" target="_blank">alexgreenshpun.com</a> to learn more.</p>'
             f'<div class="socials"><a href="{SITE}" rel="noopener" target="_blank">alexgreenshpun.com</a>{links}</div></footer>')
 
-def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
+def page(meta, proof, agg, narr, spot, role, draft, web_fonts, site=None):
     snap = is_snapshot(meta, proof, agg)
     name = narr.get('name')
     if snap: title = f'{name}\'s agent snapshot' if name else 'Your agent snapshot'
@@ -734,8 +740,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
         'Every number like that was read by hand first, and dropped when the label could not be trusted. '
         'Totals leave out reports, logs and version bumps. Fix counts are never shown as quality: more fixes can just mean your checks caught more before it shipped.'
     )
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{E(title)}</title>{fonts}<style>{CSS}</style></head><body>{DEFS}{'<div class="draft">DRAFT</div>' if draft else ''}<main>
+    main_html = f'''<main>
 <div class="topbar"><span>Loopback</span><span>Created by <a href="{SITE}" rel="noopener" target="_blank">Alex Greenshpun</a></span></div>
 <h1>{E(title)}</h1>
 <p class="dek">{E(narr.get('story', ''))}</p>
@@ -760,10 +765,13 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts):
 <h2>Your next moves</h2>
 {recs}
 <h2>How we counted</h2>
-<table>{g_rows}</table>
-<details><summary>Why some numbers are missing</summary><p>{E(missing_copy)}</p></details>
+<p>Where these numbers come from, what was left out and how the judge was checked.</p>
+{report_nav.fold('Sources, checks and what was left out', f'<table>{g_rows}</table>')}
+{report_nav.fold('Why some numbers are missing', f'<p>{E(missing_copy)}</p>')}
 {credit()}
-</main><script>document.querySelectorAll('input[data-k]').forEach(function(c){{var k='ayr-'+c.dataset.k;try{{c.checked=localStorage.getItem(k)==='1';c.onchange=function(){{localStorage.setItem(k,c.checked?'1':'0')}}}}catch(e){{}}}});</script>
+</main>'''
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>{E(title)}</title>{fonts}<style>{CSS}{report_nav.CSS}</style></head><body>{DEFS}{'<div class="draft">DRAFT</div>' if draft else ''}{report_nav.layout(main_html, title, site)}<script>{report_nav.JS}</script><script>document.querySelectorAll('input[data-k]').forEach(function(c){{var k='ayr-'+c.dataset.k;try{{c.checked=localStorage.getItem(k)==='1';c.onchange=function(){{localStorage.setItem(k,c.checked?'1':'0')}}}}catch(e){{}}}});</script>
 </body></html>'''
 
 WORK_DIR = '.'
@@ -776,11 +784,12 @@ def main(a):
     errs = guards(a.work, proof, agg, narr, spot, a.draft, role)
     out = a.out or os.path.join(a.work, 'report.html')
     with open(out, 'w', encoding='utf-8') as fh:
-        fh.write(page(meta, proof, agg, narr, spot, role, a.draft, a.web_fonts))
+        fh.write(page(meta, proof, agg, narr, spot, role, a.draft, a.web_fonts, report_nav.site_url(a.site, narr, meta)))
     print(f'Report written: {out}')
     for e in errs: print('DRAFT, still open:', e)
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', required=True); ap.add_argument('--out'); ap.add_argument('--draft', action='store_true'); ap.add_argument('--web-fonts', action='store_true')
+    ap.add_argument('--site', help="the person's own website, shown as a sticky link (default: narrative.json or meta.json 'site', else none)")
     main(ap.parse_args())

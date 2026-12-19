@@ -11,7 +11,7 @@ Every cutoff is a judgment call. They live in SIGNALS below and are argued in re
 together. Standard library only, Python 3.9.
 """
 import html, json, math, os, re
-import scale_moves, scale_personal
+import report_nav, scale_moves, scale_personal
 
 E = html.escape
 MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -346,7 +346,7 @@ def section(res, narr=None):
                        for s in S if s['rung'] == i)
         rows.append(f'<div class="sc-r{cls}"><b>{E(RUNGS[i][0])}</b><p>{E(RUNGS[i][1])}</p>'
                     + (f'<div class="sc-chips">{tags}</div>' if tags else '') + '</div>')
-    read = ('<p class="thin"><b>How to read this:</b> each \u2713 tag is one of your numbers, sitting on the highest step it already reaches (numbers still on the bottom step have no tick). '
+    read = report_nav.fold('How to read the ladder', '<p>Each \u2713 tag is one of your numbers, sitting on the highest step it already reaches (numbers still on the bottom step have no tick). '
             'Your overall spot is the middle of all of them, so a tag above your spot is something you already do at that level, not a bar you still have to clear.</p>')
     ladder = f'<div class="sc-lad" role="img" aria-label="Ladder from the 99% to the top 0.1%, placed at {E(range_label(res))}">{"".join(rows)}</div>'
     sig_h = miss_h
@@ -357,9 +357,9 @@ def section(res, narr=None):
                     + f'<div class="try"><b>Frees you:</b> {E(m.get("frees", ""))}</div>'
                     + (f'<p class="sc-mv"><b>You\'ll know it worked when:</b> {E(m["done"])}</p>' if m.get('done') else '') + '</div></div>'
                     for i, m in enumerate(mv, 1))
-    how = ('<details><summary>How this is worked out</summary><p>Each signal comes from this report\'s own numbers and sits on a step by fixed cutoffs; '
+    how = report_nav.fold('How this is worked out', '<p>Each signal comes from this report\'s own numbers and sits on a step by fixed cutoffs; '
            'recent ones use your last three months. Your place is the middle of the signals, and no single signal can lift it on its own. '
            'The cutoffs are our judgment, not a survey: Gil names only his 99%, 1% and 0.0001%, and the steps between are ours. '
-           'The full reasoning is in the skill\'s scale reference.</p></details>')
+           'The full reasoning is in the skill\'s scale reference.</p>')
     return (f'<h2>Where you sit on Elad Gil\'s scale</h2>{CSS}{intro}{box}{read}{ladder}{sig_h}'
             f'<h3 style="margin-top:28px">How to climb</h3>{cards}{how}')

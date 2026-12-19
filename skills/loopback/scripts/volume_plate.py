@@ -3,7 +3,9 @@
 One small calendar per month: how long that month's agents took to get through the base month's whole volume, with
 the multiple and its 5-95% range. Drawn like Figure 8 of Anthropic's "Evidence from scaling agents". Kind of work is shown beside it, so knowledge work is visible.
 """
-import calendar, datetime as dt, html, json, os
+import calendar, datetime as dt, html, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import report_nav  # noqa: E402  (folded reference blocks)
 
 E = html.escape
 INK, TAPE = '#1f1f1c', '#ffe866'
@@ -155,17 +157,20 @@ def section(work):
                 + ''.join(f'<span><i style="background:{c}"></i>{pc:.0f}% {E(w)}</span>' for w, pc, c in segs)
                 + f'</div><div class="vmix-n">{week:.0f}% came from big single jobs, a workweek or more each for a person</div></div>')
     lt = v['months'][ms[-1]].get('team_fte'); bt = v['months'][ms[0]].get('team_fte')
-    notes = [('<b>Measured in:</b> hours a professional would need without AI, at real-world pace (reviews, rewrites, sign-off), estimated by a model.'
-              if v.get('real_pace') else '<b>Measured in:</b> hours a skilled person would need without AI, estimated by a model. Nobody timed a person.'),
-             (f'<b>As a team:</b> {E(bm)}\'s work equals about {bt} people working full time; {E(lmn)}\'s, about {lt}.' if lt and bt else ''),
+    measured = ('<b>Measured in:</b> hours a professional would need without AI, at real-world pace (reviews, rewrites, sign-off), estimated by a model.'
+                if v.get('real_pace') else '<b>Measured in:</b> hours a skilled person would need without AI, estimated by a model. Nobody timed a person.')
+    # Open: the caveats a reader needs next to the number. Folded: how it was measured (report_nav.fold, Alex 2026-12-20).
+    notes = [(f'<b>As a team:</b> {E(bm)}\'s work equals about {bt} people working full time; {E(lmn)}\'s, about {lt}.' if lt and bt else ''),
              (f'<b>Give or take:</b> about {wid * 100:.0f}% on a typical month (it is a sample).' if wid else ''),
              '<b>Volume, not quality:</b> it says how much got done, never that it was good.']
+    method = [measured]
     rb = [(m, v['months'][m].get('rebuilt', 0)) for m in ms if v['months'][m].get('rebuilt')]
     if rb:
-        notes.append('<b>Rebuilt from memory:</b> Claude Code had deleted ' + ', '.join(f'{n:,} {calendar.month_name[int(m[5:])]} sessions' for m, n in rb)
-                     + '. They are scored from Total Recall\'s summaries, then cut by 26%: in a test, summaries scored that much higher than the full transcripts of the same sessions.')
+        method.append('<b>Rebuilt from memory:</b> Claude Code had deleted ' + ', '.join(f'{n:,} {calendar.month_name[int(m[5:])]} sessions' for m, n in rb)
+                      + '. They are scored from Total Recall\'s summaries, then cut by 26%: in a test, summaries scored that much higher than the full transcripts of the same sessions.')
+    method.append(E(_where_hours(v)))
     cap = (key + mixh + '<ul class="vnote">' + ''.join(f'<li>{n}</li>' for n in notes if n) + '</ul>'
-           f'<details class="vhow"><summary>How the hours are made</summary><p>{E(_where_hours(v))}</p></details>')
+           + report_nav.fold('How the hours are measured', '<ul class="vnote">' + ''.join(f'<li>{n}</li>' for n in method) + '</ul>'))
     css = ('<style>.vk{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;margin:14px 0 4px}.vk span{display:flex;align-items:center;gap:7px}'
            '.vk i{width:18px;height:12px;display:inline-block}.vk1{border:1.4px solid var(--ink);background:repeating-linear-gradient(135deg,var(--ink) 0 1.4px,transparent 1.4px 5px),#fff}.vk0{border:1px solid var(--line);background:#fff}'
            '.vmix{margin:16px 0 6px}.vmix-t{font-weight:600;font-size:15px;margin-bottom:6px}'
@@ -180,5 +185,5 @@ def section(work):
         box = (f'<div class="memory"><div class="mbig">Each hour of your attention carried {per:.0f} hours of person-work.</div>'
                f'<p>In {E(lmn)}: the hours a professional without AI would need at real-world pace for what got done, divided by the hours you spent steering.'
                + (f' {E(q)}' if q else '') + '</p><p><b>A model\'s estimate, not a stopwatch.</b> Nobody timed a person; '
-               'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are made is under the chart.</p></div>')
+               'treat the hours as a rough size, and the month-to-month change as the solid part. How the hours are measured is folded under the chart.</p></div>')
     return (f'<h2>How much work got done</h2>{box}<figure class="plate">{_calendar(v, ms, base)}{css}<div class="vlegend">{cap}</div></figure>')

@@ -8,6 +8,7 @@ The reader is the person whose year this is. They know their own work better tha
 {
   "role": "dev | nondev | both",
   "name": "optional first name, only if the person gave it",
+  "site": "optional: the person's own website, shown as a sticky link in the section menu; leave out for none",
   "headline": "One sentence: the biggest true change of their year.",
   "headline_highlight": "a short phrase from the headline to mark with yellow tape",
   "headline_example": {"text": "One or two sentences: a real task that shows the headline.", "evidence": ["<ep id>"]},
