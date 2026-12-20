@@ -1,5 +1,10 @@
 # Elad Gil's scale: where the person sits, and how they climb
 
+## Contents
+- What Gil says · The ladder · Signals and cutoffs (where the cutoffs come from, model launch dates, how well the credit for checks holds up)
+- Placement · What this means for you · How to climb · Guards
+- Changing a cutoff or a move · A practice the person's system already runs · The curve
+
 `scripts/scale.py` adds a section to the report: a place on the ladder from Elad Gil's essay "AI 10X acceleration in 2027" (X article and blog, December 17, 2026), one plain line on what that means for the person's week, the numbers behind it, what it could not read, and 3 to 4 moves in plain words. It reads only files the earlier steps wrote (`proof.json`, `aggregate.json`, optional `volume/volume.json`). No network call, no model call.
 
 **Built for the 99% first.** Most people who run Loopback chat with AI. A section that only measures orchestration tells them nothing (zero on every signal) and tells a power user nothing either (maxed on every signal). So the signals lean on outcomes and adoption, at most two measure orchestration, and no single signal can lift the placement on its own.

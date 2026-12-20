@@ -1,6 +1,6 @@
 ---
 name: loopback
-description: Reviews a person's year with AI agents from local history into a private HTML report of 26 habits, trap-checked proof and next moves. Use for a year-in-review or self-assessment of agent work.
+description: Reviews a year with AI agents from local history: a private report of 26 habits, proof, a place on Elad Gil's 99%/1% scale and next moves. Use for a year-in-review or self-assessment of agent work.
 compatibility: Python 3.9+. Packaged for Claude Code, Codex, Grok Build and any agent that reads Agent Skills; written for and calibrated on Claude Opus 5.5.
 ---
 
