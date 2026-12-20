@@ -95,3 +95,7 @@ Edit `SIGNALS` in `scripts/scale.py` and the table above together, with the reas
 ## A practice the person's system already runs
 
 A habit move is hidden when the person's own tools ran that check in 20 or more sessions (reviewer agents, done-gates, briefs with a done section, in the session or one it launched; `scale_personal.system_runs`). The habit rate can still read low, because the scorer cannot see every run; that is a coverage gap, not a missing habit. Added 2026-12-19 after "have agents check each other" was shown to someone whose orchestrator does it every time.
+
+## The curve
+
+`scripts/scale_curve.py` draws Gil's picture at the top of the section, beside the placement box (stacked on phones): what you get done against time, the 99% as a dashed straight line, the 1% as an exponential curve that pulls away from it, and the 0.0001% as a dotted circle at the tip. The person's low-to-high placement is a highlighted stretch of the curve with their name (`narrative.json` `name`, else "You") and the range in words. Each step owns a fixed stretch (`BANDS`): the 99% on the flat start next to the straight line, the top 1% starting where the curve crosses it, the top 0.1% high on the steep part, and nobody at the lab tip. Colours come from the report's CSS tokens; the figure carries `role="img"` and a plain-words label. No placement, no curve. Ported 2026-12-20 from the hand-drawn hero of the ai-top-1-percent-2027 page.

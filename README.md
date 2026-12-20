@@ -28,8 +28,9 @@ One HTML file, drawn in ink and highlighter, that opens in any browser and loads
 - **26 habits scored** across six groups, from saying what you want to checking what came back. Rules and skills you built get credit too.
 - **Proof from your own history:** how much your agents started on their own, how many hours they worked per hour of your attention, and, if you code, tests, fixes and failed checks from your repos.
 - **How much work got done**, month by month, in hours a skilled person without AI would need. Research and writing count like code. A model estimates it, and Loopback shows you the cost first.
-- **Where you sit on Elad Gil's scale**, from the chat-app 99% to the accelerated 1% and beyond, placed from your own measured signals, with moves aimed at the weakest ones.
+- **Where you sit on Elad Gil's scale**, from the chat-app 99% to the accelerated 1% and beyond, placed from your own measured signals. Your stretch is highlighted on his curve with your name, and the moves aim at your weakest signals. Checks your own setup already runs for you (reviewer agents, done-checks) count as yours, so it never tells you to start something you already do.
 - **Three to five next moves**, each tied to a real moment from your year.
+- **Easy to move around:** a section menu on the side (a Sections button on phones), with method notes folded away until you want them. Add your own website as a link with `--site`; there is none unless you set one.
 
 <p align="center"><img src="assets/readme/started.svg" width="88%" alt="Animated bar chart: the share of sessions your agents started climbs from 8% in January to 88% in October, in an invented example year."></p>
 

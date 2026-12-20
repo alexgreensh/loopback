@@ -11,7 +11,7 @@ Every cutoff is a judgment call. They live in SIGNALS below and are argued in re
 together. Standard library only, Python 3.9.
 """
 import html, json, math, os, re
-import report_nav, scale_moves, scale_personal
+import report_nav, scale_curve, scale_moves, scale_personal
 
 E = html.escape
 MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -361,5 +361,7 @@ def section(res, narr=None):
            'recent ones use your last three months. Your place is the middle of the signals, and no single signal can lift it on its own. '
            'The cutoffs are our judgment, not a survey: Gil names only his 99%, 1% and 0.0001%, and the steps between are ours. '
            'The full reasoning is in the skill\'s scale reference.</p>')
-    return (f'<h2>Where you sit on Elad Gil\'s scale</h2>{CSS}{intro}{box}{read}{ladder}{sig_h}'
+    curve = scale_curve.figure(res, (narr or {}).get('name'))
+    top = f'{scale_curve.CSS}<div class="sc-top">{curve}{box}</div>' if curve else box
+    return (f'<h2>Where you sit on Elad Gil\'s scale</h2>{CSS}{intro}{top}{read}{ladder}{sig_h}'
             f'<h3 style="margin-top:28px">How to climb</h3>{cards}{how}')
