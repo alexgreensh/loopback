@@ -6,6 +6,10 @@ Release notes for each version also go on the GitHub release. Older versions: se
 
 Includes 0.5.3, which was committed but never published.
 
+**New: how much bigger your asks got (Ambition v2).**
+- A new plain-English card compares your finished work early in the year against lately, what you stopped doing by hand, what still waits on you, and one concrete thing to try next week.
+- Never a percentage bar, never punishes normal daily asks, and guarded against code-ish tokens and analyst jargon (guards G16 and G17).
+
 **New: where you sit on Elad Gil's scale.**
 - A new report section places you on Gil's ladder ("AI 10X acceleration in 2027"): the 99%, top 10%, top 1%, top 0.5%, top 0.1%. The 0.0001% (lab insiders) is never assigned, since your own logs cannot show it.
 - Built for the 99% first: signals lean on outcomes and adoption (work finished, right the first time, steps per message, agent hours per hour of yours, habits, how soon you pick up a new model), with at most two orchestration signals, and no single signal can lift the placement on its own.

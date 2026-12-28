@@ -16,7 +16,8 @@ The reader is the person whose year this is. They know their own work better tha
   "strengths": [{"habit": "T07", "title": "...", "text": "...", "evidence": ["<ep id>"]}],
   "highlights": [{"title": "...", "text": "One or two sentences, with its number.", "habit": "optional T-id"}],
   "recs": [{"habit": "T25", "title": "...", "why": "...", "try": "...", "evidence": ["<ep id>"], "level": "new | pro"}],
-  "scale_moves": [{"signal": "attention", "title": "...", "frees": "...", "done": "...", "evidence": ["<ep id>"]}]
+  "scale_moves": [{"signal": "attention", "title": "...", "frees": "...", "done": "...", "evidence": ["<ep id>"]}],
+  "ambition": {"headline": "...", "highlight": "...", "started": "...", "now": "...", "systemized": "...", "waits": "...", "try": "...", "evidence": ["<ep id>"]}
 }
 ```
 
@@ -50,6 +51,9 @@ Then `headline_example`: the task where that headline showed. When the headline 
 
 ## Climb moves on Elad Gil's scale (optional)
 The scale section picks its moves from a built-in bank for the person's step. `scale_moves` replaces them with moves tied to real tasks. Each one: `title`, one action said the way a friend would say it ("Hand the weekly client report to an agent that finishes it on its own"); `frees`, what it gives back in human terms ("Friday mornings"); `done`, a short plain-words test. No flags, file names, thresholds, backticks or jargon: the build refuses them (G16). Never a move for something the person or their system already does, and never a "top N%" outside the range the section shows (G15). See `references/scale.md`.
+
+## How much bigger your asks got (optional)
+The report builds a plain-English card from `proof.json`, `aggregate.json` and `volume.json` showing early vs. recent finished work, shortcuts built, what still waits on the person, and one Monday stretch. Add `ambition` to `narrative.json` to make those lines specific to their own real tasks (`headline`, `highlight`, `started`, `now`, `systemized`, `waits`, `try`, optional `evidence`). Write like a friend talking, never like an analyst report: the build refuses flags, file names, jargon words like "baseline" or "deliverables", praise words, and em-dashes (guards G16 and G17).
 
 ## Voice
 A sharp friend who read their work: warm, direct, specific. Show, don't grade. Words that grade the person (perfect, near perfect, flawless, impressive, amazing, remarkable, excellent, outstanding, exceptional, brilliant) are refused by the build; replace each with what happened. Scores at 95% or above get one clause at most ("your briefs already carry what the agent can't see"); the words go where they can still change something. Name a habit the way the report does ("an independent final check", not "T23"). No em-dashes, no hype, no scolding, no names, clients, or secrets.

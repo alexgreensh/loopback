@@ -19,6 +19,7 @@ SHORT = {
     'Quality snapshot': 'Quality snapshot',
     'How much the agents carry': 'What agents carry',
     'How much work got done': 'How much got done',
+    'How much bigger your asks got': 'How your asks grew',
     "Where you sit on Elad Gil's scale": "Elad Gil's scale",
     'Your next moves': 'Your next moves',
     'How we counted': 'How we counted',

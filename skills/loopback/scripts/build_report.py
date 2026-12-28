@@ -14,6 +14,7 @@ import argparse, datetime, glob, html, json, math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import volume_plate  # noqa: E402
 import scale  # noqa: E402  (Elad Gil's scale: placement and climb moves)
+import ambition  # noqa: E402  (how much bigger the person's asks got, plain-English ceiling card)
 import report_nav  # noqa: E402  (section menu, folded reference blocks, the person's own site link)
 
 INK, TAPE, PAPER, LINE = '#1f1f1c', '#ffe866', '#fbfaf7', '#cbc7bd'
@@ -155,8 +156,10 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
                 try: e = json.loads(l); eps[e['ep']] = e.get('s', '')
                 except (ValueError, KeyError): pass
     blocks = _packet_blocks(work)
-    sc = scale.compute(work, proof, agg, J(work, 'meta.json', False) or {})
-    nums = allowed_numbers(proof, agg, J(work, 'meta.json', False) or {}, volume_plate.load(work) or {}, scale.numbers(sc))
+    meta_obj = J(work, 'meta.json', False) or {}
+    sc = scale.compute(work, proof, agg, meta_obj)
+    amb = ambition.compute(work, proof, agg, meta_obj, role)
+    nums = allowed_numbers(proof, agg, meta_obj, volume_plate.load(work) or {}, scale.numbers(sc), ambition.numbers(amb))
     ex = narr.get('headline_example') or {}
     text_items = [(narr.get('headline', ''), []), (narr.get('story', ''), []), (ex.get('text', ''), ex.get('evidence') or [])]
     for r in narr.get('recs', []):
@@ -166,6 +169,7 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
         ev = h.get('evidence') or []
         text_items += [(h.get('title', ''), ev), (h.get('text', ''), ev)]
     text_items += [(t, ev) for _, ti, w, tr, ev in scale.narrative_items(narr) for t in (ti, w, tr)]
+    text_items += [(t, ev) for _, t, ev in ambition.narrative_items(narr)]
     for t, ev in text_items:
         if '—' in t: errs.append(f'Em-dash in narrative text: "{t[:60]}". Use a comma or a full stop.')
         p = PRAISE.search(t)
@@ -198,7 +202,10 @@ def guards(work, proof, agg, narr, spot, draft, role='both'):
         if r.get('habit') not in hab: errs.append(f'Recommendation "{r.get("title", "")[:40]}" names unknown habit {r.get("habit")}.')
         cited(f'Recommendation "{r.get("title", "")[:40]}"', r.get('evidence'), True)
     for where, _, _, _, ev in scale.narrative_items(narr): cited(where, ev, True)
+    if isinstance(narr.get('ambition'), dict) and narr['ambition'].get('evidence'):
+        cited('Ambition', narr['ambition'].get('evidence'), False)
     errs += scale.check(sc, narr)
+    errs += ambition.check(amb, narr)
     # The moment a card describes is its first cited episode; one task never carries two cards. Words in quotation
     # marks are the person's own: they must appear in what the person typed in the cited sessions, so an example
     # can't put words in their mouth or stitch two events into one.
@@ -761,6 +768,7 @@ def page(meta, proof, agg, narr, spot, role, draft, web_fonts, site=None):
 <div class="vols">{strip}</div>
 {carry_html}
 {volume_plate.section(WORK_DIR)}
+{ambition.section(ambition.compute(WORK_DIR, proof, agg, meta, role), narr)}
 {scale.section(scale.compute(WORK_DIR, proof, agg, meta), narr)}
 <h2>Your next moves</h2>
 {recs}
